@@ -12,6 +12,15 @@ venv/
 data/raw/*
 data/processed/*
 
+# Large Medallion datasets
+*.nc
+*.parquet
+
+# Model weights & serialized artifacts
+*.pt
+*.pkl
+*.joblib
+
 # Allow documentation explaining data folders
 !data/raw/README.md
 !data/processed/README.md
