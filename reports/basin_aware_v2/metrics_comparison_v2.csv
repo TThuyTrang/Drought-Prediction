@@ -1,0 +1,14 @@
+Version,Model,RMSE,MAE,R2,Bias,Delta_RMSE_vs_Local,Delta_R2_vs_Local,Delta_RMSE_vs_v1,Delta_R2_vs_v1
+Local Baseline,Persistence Baseline,0.648,,0.562,,,,,
+Local Baseline,Random Forest,0.321,0.249,0.874,-0.1129,,,,
+Local Baseline,XGBoost,0.251,0.195,0.923,-0.0825,,,,
+Local Baseline,LSTM,0.245,0.1875,0.927,-0.0972,,,,
+Local Baseline,Weighted Ensemble,0.254,0.1981,0.922,-0.0969,,,,
+Basin-Aware v1,Random Forest,0.2881,0.2304,0.899,-0.1115,-0.0329,0.025,0.0,0.0
+Basin-Aware v1,XGBoost,0.2818,0.2244,0.9034,-0.1249,0.0308,-0.0196,0.0,0.0
+Basin-Aware v1,LSTM,0.3103,0.2473,0.8828,-0.1634,0.0653,-0.0442,0.0,0.0
+Basin-Aware v1,Weighted Ensemble,0.2747,0.2192,0.9081,-0.1359,0.0207,-0.0139,0.0,0.0
+Basin-Aware v2 (Residual ΔSPEI),Random Forest,0.2414,0.1896,0.9291,-0.0403,-0.0796,0.0551,-0.0467,0.0301
+Basin-Aware v2 (Residual ΔSPEI),XGBoost,0.2237,0.1752,0.9391,-0.0238,-0.0273,0.0161,-0.0581,0.0357
+Basin-Aware v2 (Residual ΔSPEI),LSTM,0.229,0.1827,0.9362,0.033,-0.016,0.0092,-0.0813,0.0534
+Basin-Aware v2 (Residual ΔSPEI),Weighted Ensemble,0.2273,0.1775,0.9371,-0.0161,-0.0267,0.0151,-0.0474,0.029

@@ -1,0 +1,193 @@
+{
+  "dataset": "data/gold/gold_drought_features_basin_aware.parquet",
+  "target_mode": "residual_delta_spei (target_spei_3m - spei_3m)",
+  "n_features": 29,
+  "features": [
+    "latitude",
+    "longitude",
+    "temp_mean_celsius",
+    "precip_monthly_mm",
+    "water_balance_mm",
+    "soil_moisture_surface",
+    "soil_moisture_rootzone",
+    "spi_3m",
+    "spei_3m",
+    "precip_lag_1m",
+    "precip_lag_2m",
+    "spei_3m_lag_1m",
+    "spei_3m_lag_2m",
+    "upstream_precip_mm",
+    "upstream_pet_mm",
+    "upstream_swvl1",
+    "upstream_spei_3m",
+    "upstream_precip_lag_1m",
+    "upstream_precip_lag_2m",
+    "upstream_precip_lag_3m",
+    "upstream_spei_3m_lag_1m",
+    "upstream_spei_3m_lag_2m",
+    "enso_oni",
+    "enso_oni_lag_1m",
+    "enso_oni_lag_2m",
+    "hydro_sin",
+    "hydro_cos",
+    "is_dry_inflow_season",
+    "is_coastal_zone"
+  ],
+  "excluded_columns": [
+    "delta_spei",
+    "month",
+    "month_idx",
+    "province",
+    "target_spei_3m",
+    "target_time",
+    "valid_time",
+    "year"
+  ],
+  "splits": {
+    "train_2000_2018": 72372,
+    "val_2019_2021": 11736,
+    "test_2022_2025": 15648
+  },
+  "xgb_v2_best_iteration": 325,
+  "lstm_v2_training": {
+    "best_epoch": 2,
+    "epochs_run": 14,
+    "best_val_loss_scaled": 0.0798959154546789,
+    "n_params": 37409,
+    "device": "cpu"
+  },
+  "ensemble_v2_weights": {
+    "w_rf": 0.6695885614166511,
+    "w_xgb": 0.0,
+    "w_lstm": 0.330411438583349
+  },
+  "test_metrics_basin_aware_v2": {
+    "Random Forest": {
+      "RMSE": 0.2414169501706074,
+      "MAE": 0.18959448864125014,
+      "R2": 0.9290524079506282,
+      "Bias": -0.04033000097022472
+    },
+    "XGBoost": {
+      "RMSE": 0.22370133096452224,
+      "MAE": 0.1752340445709713,
+      "R2": 0.9390828919146273,
+      "Bias": -0.023817242698263633
+    },
+    "LSTM": {
+      "RMSE": 0.2289703834679865,
+      "MAE": 0.18268622611787189,
+      "R2": 0.9361794173485624,
+      "Bias": 0.03295994008783697
+    },
+    "Weighted Ensemble": {
+      "RMSE": 0.22734982665669984,
+      "MAE": 0.17754586593430016,
+      "R2": 0.9370796113324984,
+      "Bias": -0.0161141661115417
+    }
+  },
+  "top_15_xgb_v2_features": [
+    {
+      "feature": "hydro_cos",
+      "importance": 0.21672046184539795,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    },
+    {
+      "feature": "is_dry_inflow_season",
+      "importance": 0.14607036113739014,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    },
+    {
+      "feature": "spei_3m_lag_2m",
+      "importance": 0.09365902841091156,
+      "group": "Local (DBSCL)"
+    },
+    {
+      "feature": "upstream_precip_mm",
+      "importance": 0.07513514906167984,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    },
+    {
+      "feature": "hydro_sin",
+      "importance": 0.05583522096276283,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    },
+    {
+      "feature": "upstream_spei_3m_lag_2m",
+      "importance": 0.04801912233233452,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    },
+    {
+      "feature": "upstream_swvl1",
+      "importance": 0.0448170006275177,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    },
+    {
+      "feature": "upstream_precip_lag_1m",
+      "importance": 0.035844847559928894,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    },
+    {
+      "feature": "upstream_spei_3m_lag_1m",
+      "importance": 0.035623375326395035,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    },
+    {
+      "feature": "precip_lag_2m",
+      "importance": 0.032519835978746414,
+      "group": "Local (DBSCL)"
+    },
+    {
+      "feature": "spei_3m_lag_1m",
+      "importance": 0.031008750200271606,
+      "group": "Local (DBSCL)"
+    },
+    {
+      "feature": "spi_3m",
+      "importance": 0.029207715764641762,
+      "group": "Local (DBSCL)"
+    },
+    {
+      "feature": "upstream_precip_lag_3m",
+      "importance": 0.026780225336551666,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    },
+    {
+      "feature": "temp_mean_celsius",
+      "importance": 0.0207646656781435,
+      "group": "Local (DBSCL)"
+    },
+    {
+      "feature": "upstream_precip_lag_2m",
+      "importance": 0.020004162564873695,
+      "group": "Basin-Aware (Upstream / ENSO / Hydro)"
+    }
+  ],
+  "wmo_5level_classification_test": [
+    {
+      "Mô hình (Basin-Aware v2)": "Random Forest v2",
+      "Classification Accuracy (%)": 82.35,
+      "Macro F1-score": 0.6833,
+      "Weighted F1-score": 0.8246
+    },
+    {
+      "Mô hình (Basin-Aware v2)": "XGBoost v2",
+      "Classification Accuracy (%)": 84.08,
+      "Macro F1-score": 0.6935,
+      "Weighted F1-score": 0.842
+    },
+    {
+      "Mô hình (Basin-Aware v2)": "LSTM v2",
+      "Classification Accuracy (%)": 81.86,
+      "Macro F1-score": 0.6448,
+      "Weighted F1-score": 0.8172
+    },
+    {
+      "Mô hình (Basin-Aware v2)": "Weighted Ensemble v2",
+      "Classification Accuracy (%)": 83.29,
+      "Macro F1-score": 0.6732,
+      "Weighted F1-score": 0.8331
+    }
+  ]
+}
