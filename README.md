@@ -32,7 +32,9 @@ DroughtLens ĐBSCL là nền tảng tích hợp giám sát, dự báo và mô ph
 
 ---
 
-## 2. Hướng dẫn Khởi chạy Ứng dụng
+## 2. Hướng dẫn Nhanh cho Thành viên Nhóm (Clone & Chạy Web Ngay)
+
+Repository đã đóng gói sẵn **dữ liệu tầng Gold** (`data/gold/`), **ranh giới hành chính 13 tỉnh ĐBSCL** (`data/silver/boundaries/`) và **bộ trọng số mô hình Champion** (`models/basin_aware_v2/`). Cơ sở dữ liệu SQLite (`data/drought_app.db`) và các tài khoản mẫu sẽ **tự động khởi tạo ngay trong lần chạy đầu tiên** (Zero-Setup Run).
 
 ### Bước 1: Clone repository
 ```bash
@@ -40,55 +42,31 @@ git clone <repository-url>
 cd Drought_prediction
 ```
 
-### Bước 2: Tạo virtual environment
-Dự án yêu cầu Python `>= 3.13` và hỗ trợ `uv` hoặc `venv` chuẩn:
+### Bước 2: Cài đặt môi trường (Python >= 3.13)
 ```bash
-# Cách 1 (Khuyên dùng với uv)
-uv venv .venv
-
-# Cách 2 (Python chuẩn)
-python3 -m venv .venv
-```
-
-### Bước 3: Kích hoạt môi trường
-```bash
-# Linux / macOS
-source .venv/bin/activate
-
-# Windows (PowerShell)
-.venv\Scripts\Activate.ps1
-```
-
-### Bước 4: Cài đặt dependencies
-```bash
-# Với uv (đồng bộ đúng uv.lock)
+# Cách 1: Dùng uv (khuyên dùng, đồng bộ đúng uv.lock)
 uv sync
 
-# Hoặc với pip
+# Cách 2: Dùng pip chuẩn
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
 pip install -e .
 ```
 
-### Bước 5: Kiểm tra dữ liệu và model artifacts
-Đảm bảo các tệp cốt lõi đã sẵn sàng trước khi chạy:
-- Gold Data: `data/gold/gold_drought_features_basin_aware.parquet`
-- Silver Data: `data/silver/silver_upstream_mekong_monthly.parquet`, `data/silver/silver_enso_oni_clean.parquet`
-- Model Artifacts (`models/basin_aware_v2/`): `xgboost_basin_v2.pkl`, `random_forest_basin_v2.joblib`, `lstm_basin_v2.pt`, `lstm_x_scaler_v2.pkl`, `lstm_y_scaler_v2.pkl`, `ensemble_weights_basin_v2.json`
-
-### Bước 6: Khởi tạo cơ sở dữ liệu (nếu cần)
-Khi ứng dụng khởi động lần đầu, `DatabaseManager` tự động khởi tạo cấu trúc bảng trong `data/drought_app.db`. Nếu cần chạy lại pipeline tích hợp dữ liệu:
+### Bước 3: Khởi chạy ứng dụng Web
 ```bash
-export PYTHONPATH=$PYTHONPATH:.
-uv run python src/drought_prediction/data_processing/ensemble_pipeline.py
-uv run python src/drought_prediction/database/db_manager.py
+uv run streamlit run app/main.py
 ```
+*(Hoặc `streamlit run app/main.py` nếu đã kích hoạt `.venv`.)* Truy cập trình duyệt tại `http://localhost:8501`.
 
-### Bước 7: Khởi chạy Streamlit
-```bash
-streamlit run app/main.py
-```
-*(Hoặc `uv run streamlit run app/main.py` nếu dùng `uv`.)*
+### Tài khoản mẫu để kiểm thử phân quyền (tự động nạp vào SQLite khi chạy lần đầu)
+| Vai trò | Tên đăng nhập | Mật khẩu mặc định | Quyền hạn chính |
+|---|---|---|---|
+| **Nông dân / Khách (`guest`)** | `nongdan_dbscl` | `nongdan123` | Trang chủ, Bản đồ GIS 13 tỉnh, Đăng ký cảnh báo |
+| **Chuyên viên Thủy văn (`specialist`)** | `chuyenvien_kttv` | `kttv123` | + Dự báo & Mô phỏng kịch bản, Phân tích hiệu năng |
+| **Quản trị viên (`admin`)** | `admin_droughtlens` | `admin123` | + Quản trị hệ thống, MLOps, RBAC, Nhật ký |
 
-> **Lưu ý bảo mật triển khai Production:** Đặt biến môi trường `DROUGHTLENS_DEMO_MODE=false` trước khi khởi chạy để tắt hoàn toàn các nút chuyển nhanh vai trò 1-click và yêu cầu đăng nhập chuẩn qua CSDL.
+> **Lưu ý cấu hình Demo / Production:** Cờ `DEMO_MODE` được quản lý tập trung tại `app/config.py` (hoặc qua biến môi trường `DROUGHTLENS_DEMO_MODE=false` để tắt toàn bộ nút chuyển vai trò 1-click khi triển khai thực tế). Dữ liệu thô/trung gian (`data/raw`, `data/bronze`, `data/silver`) được lưu cục bộ, chỉ đồng bộ tầng Gold trên Git.
 
 ---
 
