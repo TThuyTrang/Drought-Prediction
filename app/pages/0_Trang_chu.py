@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import importlib
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,12 +13,19 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
 
+from app.config import DEMO_MODE
 from app.components.theme import PALETTE, classify_wmo_level
-from app.components.ui_cards import (
-    get_wmo_status_icon,
-    render_data_source_badge,
-    render_wmo_badge,
-)
+from app.components import ui_cards as _ui_cards_mod
+
+if not hasattr(_ui_cards_mod, "build_zalo_alert_plain_text") or not hasattr(_ui_cards_mod, "render_zalo_oa_preview_card"):
+    _ui_cards_mod = importlib.reload(_ui_cards_mod)
+
+build_zalo_alert_plain_text = _ui_cards_mod.build_zalo_alert_plain_text
+get_wmo_status_icon = _ui_cards_mod.get_wmo_status_icon
+render_data_source_badge = _ui_cards_mod.render_data_source_badge
+render_news_card = _ui_cards_mod.render_news_card
+render_wmo_badge = _ui_cards_mod.render_wmo_badge
+render_zalo_oa_preview_card = _ui_cards_mod.render_zalo_oa_preview_card
 from drought_prediction.analytics import home_data as _home_mod
 from drought_prediction.analytics import recommendations as _rec_mod
 from drought_prediction.analytics import vietnam_calendar_news as _cal_news_mod
@@ -50,7 +58,6 @@ DatabaseManager = _db_mod.DatabaseManager
 ROLE_BADGE_STYLES = _db_mod.ROLE_BADGE_STYLES
 ROLE_LABELS = _db_mod.ROLE_LABELS
 has_permission = _db_mod.has_permission
-is_demo_mode = _db_mod.is_demo_mode
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GOLD_PARQUET_PATH = PROJECT_ROOT / "data" / "gold" / "gold_drought_features_basin_aware.parquet"
@@ -94,10 +101,14 @@ def _on_header_province_change() -> None:
 
 
 def _switch_demo_role_inline(db: DatabaseManager, target_username: str) -> None:
-    if not is_demo_mode():
+    if not DEMO_MODE:
         return
     actor = str(st.session_state.get("current_user", {}).get("username", "demo_session"))
-    switched, msg = db.demo_switch_to_user(target_username=target_username, actor_username=actor)
+    switched, msg = db.demo_switch_to_user(
+        target_username=target_username,
+        actor_username=actor,
+        demo_mode=DEMO_MODE,
+    )
     if switched:
         st.session_state["current_user"] = switched
         st.session_state["auth_notice"] = msg
@@ -208,147 +219,26 @@ prov_monthly = _get_cached_province_monthly(str(GOLD_PARQUET_PATH))
 
 
 # ==============================================================================
-# 1. HEADER & TOP NAVIGATION (NHẬN DIỆN · CHỌN TỈNH · ĐĂNG NHẬP / ĐĂNG KÝ)
+# 1. THANH CHỌN MỐC DỮ LIỆU & ĐỊA PHƯƠNG HIỂN THỊ (ĐỒNG BỘ VỚI TOP NAVBAR)
 # ==============================================================================
-with st.container(border=True):
-    hdr_l, hdr_c, hdr_r = st.columns([2.2, 2.2, 1.9], vertical_alignment="center", gap="medium")
-
-    with hdr_l:
-        st.markdown(
-            """
-            <div>
-                <div class="dl-top-brand-title">💧 DROUGHTLENS ĐBSCL</div>
-                <p class="dl-top-brand-sub">
-                    Cổng Thông tin Thời tiết, Thủy văn &amp; Cảnh báo Hạn hán Đồng bằng sông Cửu Long
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    with hdr_c:
-        hc1, hc2 = st.columns([1.05, 1.15], gap="small")
-        with hc1:
-            st.selectbox(
-                "Chọn nhanh Tỉnh / TP (13 tỉnh)",
-                options=ALL_MEKONG_PROVINCES,
-                key="home_header_province",
-                on_change=_on_header_province_change,
-            )
-        with hc2:
-            period_labels = [p["label"] for p in BULLETIN_PERIODS]
-            sel_period_label = st.selectbox(
-                "Mốc dữ liệu hiển thị",
-                options=period_labels,
-                index=0,
-                key="home_period_select",
-            )
-
-    with hdr_r:
-        if is_admin or is_pro:
-            st.markdown(
-                f"""
-                <div style="text-align:right; margin-bottom:0.35rem; font-size:13.5px;">
-                    <b>{html.escape(str(user.get('full_name', '')))}</b> &nbsp;
-                    <span style="display:inline-block; padding:0.12rem 0.52rem; border-radius:999px; font-size:12px; font-weight:600;
-                                 background:{role_style['bg']}; color:{role_style['color']}; border:1px solid {role_style['border']};">
-                        {html.escape(role_label)}
-                    </span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            r_b1, r_b2 = st.columns(2, gap="small")
-            with r_b1:
-                dash_label = "Vào Quản trị" if is_admin else "Vào Dự báo"
-                if st.button(dash_label, key="hdr_open_dash_btn", type="primary", width="stretch"):
-                    st.switch_page(
-                        "pages/4_Quan_tri_He_thong.py" if is_admin else "pages/2_Du_bao_Kich_ban.py"
-                    )
-            with r_b2:
-                if st.button("Đổi tài khoản", key="hdr_switch_auth_btn", width="stretch"):
-                    cur = st.session_state.get("home_auth_panel")
-                    st.session_state["home_auth_panel"] = None if cur == "login" else "login"
-        else:
-            r_b1, r_b2 = st.columns(2, gap="small")
-            with r_b1:
-                if st.button("Đăng nhập", key="hdr_login_btn", type="primary", icon=":material/login:", width="stretch"):
-                    cur = st.session_state.get("home_auth_panel")
-                    st.session_state["home_auth_panel"] = None if cur == "login" else "login"
-            with r_b2:
-                if st.button("Đăng ký", key="hdr_register_btn", icon=":material/person_add:", width="stretch"):
-                    cur = st.session_state.get("home_auth_panel")
-                    st.session_state["home_auth_panel"] = None if cur == "register" else "register"
-
-# Khối Đăng nhập / Đăng ký / Chọn nhanh vai trò Demo khi mở từ Header
-auth_panel = st.session_state.get("home_auth_panel")
-if auth_panel in ("login", "register"):
-    with st.container(border=True):
-        ap_l, ap_r = st.columns([1.25, 1.0], gap="large")
-        with ap_l:
-            if auth_panel == "login":
-                st.markdown("**Đăng nhập tài khoản DroughtLens ĐBSCL**")
-                with st.form("home_top_login_form", clear_on_submit=False):
-                    in_u = st.text_input("Tên đăng nhập", placeholder="VD: chuyenvien_kttv")
-                    in_p = st.text_input("Mật khẩu", type="password", placeholder="Nhập mật khẩu...")
-                    ok_btn = st.form_submit_button("Đăng nhập", type="primary", width="stretch")
-                if ok_btn:
-                    auth_u = db.authenticate_user(in_u, in_p)
-                    if auth_u:
-                        st.session_state["current_user"] = auth_u
-                        st.session_state["home_auth_panel"] = None
-                        st.toast(f"Đăng nhập thành công: {auth_u['full_name']}", icon="✅")
-                        st.rerun()
-                    else:
-                        st.error("Tên đăng nhập hoặc mật khẩu không chính xác.")
-            else:
-                st.markdown("**Đăng ký tài khoản Nông dân mới**")
-                with st.form("home_top_reg_form", clear_on_submit=True):
-                    rg_u = st.text_input("Tên đăng nhập *", placeholder="vd: nongdan_bentre")
-                    rg_n = st.text_input("Họ và tên *", placeholder="vd: Nguyễn Văn Ba")
-                    rg_o = st.text_input("Địa phương / HTX", placeholder="vd: Huyện Ba Tri, Bến Tre")
-                    rg_p1 = st.text_input("Mật khẩu * (≥8 ký tự, chữ & số)", type="password")
-                    rg_p2 = st.text_input("Xác nhận mật khẩu *", type="password")
-                    rg_btn = st.form_submit_button("Tạo tài khoản", type="primary", width="stretch")
-                if rg_btn:
-                    if rg_p1 != rg_p2:
-                        st.error("Mật khẩu xác nhận không khớp.")
-                    else:
-                        ok_r, msg_r, new_u = db.register_public_account(rg_u, rg_n, rg_p1, rg_o)
-                        if ok_r and new_u:
-                            st.session_state["current_user"] = new_u
-                            st.session_state["home_auth_panel"] = None
-                            st.toast(msg_r, icon="✅")
-                            st.rerun()
-                        else:
-                            st.error(msg_r)
-        with ap_r:
-            if is_demo_mode():
-                st.markdown("**Chọn nhanh vai trò trình diễn (Demo)**")
-                st.caption("Chỉ khả dụng trong chế độ Demo (`DROUGHTLENS_DEMO_MODE=true`), có xác minh từ SQLite.")
-                st.button(
-                    "🌾 Nông dân / Khách",
-                    key="home_demo_guest",
-                    width="stretch",
-                    on_click=_switch_demo_role_inline,
-                    args=(db, "nongdan_dbscl"),
-                )
-                st.button(
-                    "🌊 Chuyên viên Thủy văn",
-                    key="home_demo_spec",
-                    width="stretch",
-                    on_click=_switch_demo_role_inline,
-                    args=(db, "chuyenvien_kttv"),
-                )
-                st.button(
-                    "🛡️ Quản trị viên",
-                    key="home_demo_admin",
-                    width="stretch",
-                    on_click=_switch_demo_role_inline,
-                    args=(db, "admin_droughtlens"),
-                )
-            else:
-                st.info("Chế độ trình diễn đang tắt (Production). Vui lòng đăng nhập bằng tài khoản được cấp.")
+p_bar_l, p_bar_r = st.columns([2.2, 1.8], vertical_alignment="center")
+with p_bar_l:
+    st.markdown(
+        f"<div style='font-size:15px; color:#334155;'>"
+        f"Đang xem bản tin thời tiết &amp; hạn hán tại <b>{html.escape(st.session_state['selected_province'])}</b> "
+        f"(có thể đổi tỉnh nhanh trên thanh trên hoặc nhấn trực tiếp vào lưới 13 tỉnh bên dưới)."
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+with p_bar_r:
+    period_labels = [p["label"] for p in BULLETIN_PERIODS]
+    sel_period_label = st.selectbox(
+        "Mốc dữ liệu hiển thị",
+        options=period_labels,
+        index=0,
+        key="home_period_select",
+        label_visibility="collapsed",
+    )
 
 
 # ==============================================================================
@@ -670,10 +560,130 @@ with sub_col:
                 username=str(user.get("username", "")),
             )
             if ok_sub:
-                st.toast(msg_sub, icon="✅")
+                st.session_state["home_zalo_preview_data"] = {
+                    "farmer_name": sub_name.strip() or "Hộ nông dân ĐBSCL",
+                    "province": sub_prov,
+                    "farming_type": sub_ftype,
+                    "channel": sub_channel,
+                }
+                st.session_state["home_show_zalo_preview"] = True
+                st.toast("Đã mô phỏng gửi bản tin cảnh báo tới Zalo/SMS của hộ nông dân!", icon="📲")
                 st.success(msg_sub, icon=":material/check_circle:")
             else:
                 st.error(msg_sub, icon=":material/error:")
+
+        if st.button(
+            "Gửi thử bản tin cảnh báo mẫu (Zalo OA / SMS)",
+            key="home_send_sample_zalo_btn",
+            icon=":material/send:",
+            width="stretch",
+        ):
+            existing_preview = st.session_state.get("home_zalo_preview_data") or {}
+            st.session_state["home_zalo_preview_data"] = {
+                "farmer_name": existing_preview.get("farmer_name")
+                or str(user.get("full_name", "Hộ nông dân ĐBSCL")),
+                "province": selected_province,
+                "farming_type": st.session_state["selected_farming_type"],
+                "channel": existing_preview.get("channel") or "Zalo",
+            }
+            st.session_state["home_show_zalo_preview"] = True
+            st.toast("Đã mô phỏng gửi bản tin cảnh báo tới Zalo/SMS của hộ nông dân!", icon="📲")
+
+# Khung Xem trước Tin nhắn Mô phỏng Zalo OA / SMS (kèm công tắc kịch bản Hạn mặn 03/2020)
+if st.session_state.get("home_show_zalo_preview", False):
+    zalo_ctx = st.session_state.get("home_zalo_preview_data") or {
+        "farmer_name": str(user.get("full_name", "Hộ nông dân ĐBSCL")),
+        "province": selected_province,
+        "farming_type": st.session_state["selected_farming_type"],
+        "channel": "Zalo",
+    }
+    z_prov = str(zalo_ctx.get("province") or selected_province)
+    z_ftype = str(zalo_ctx.get("farming_type") or st.session_state["selected_farming_type"])
+    z_name = str(zalo_ctx.get("farmer_name") or "Hộ nông dân ĐBSCL")
+    z_channel = str(zalo_ctx.get("channel") or "Zalo")
+
+    with st.container(border=True):
+        zt_l, zt_r = st.columns([2.2, 1.8], vertical_alignment="center")
+        with zt_l:
+            st.markdown("**Xem trước Bản tin Cảnh báo gửi Nông dân (Mô phỏng Zalo OA / SMS)**")
+        with zt_r:
+            emergency_mode = st.toggle(
+                "Xem thử tin nhắn ở kịch bản Hạn mặn khẩn cấp (03/2020)",
+                value=False,
+                key="home_zalo_emergency_toggle",
+            )
+
+        if emergency_mode:
+            z_snap = get_province_snapshot(
+                prov_monthly=prov_monthly,
+                province=z_prov,
+                year=2020,
+                month=3,
+                data_type_label="Dữ liệu lịch sử",
+                is_historical_event=True,
+            )
+        else:
+            z_snap = get_province_snapshot(
+                prov_monthly=prov_monthly,
+                province=z_prov,
+                year=sel_year,
+                month=sel_month,
+                data_type_label=str(period_meta["data_type_label"]),
+                is_historical_event=is_hist_event,
+            )
+
+        z_adv = get_farmer_advisory(z_snap["spei_3m"], z_prov, z_ftype)
+        sent_now = datetime.now().strftime("%H:%M · %d/%m/%Y")
+
+        render_zalo_oa_preview_card(
+            farmer_name=z_name,
+            province=z_prov,
+            zone_label=str(z_snap["zone_label"]),
+            farming_type=z_ftype,
+            period_text=str(z_snap["period_text"]),
+            spei_3m=z_snap["spei_3m"],
+            temp_c=z_snap["temp_c"],
+            precip_mm=z_snap["precip_mm"],
+            tide_phase=str(cal["tide_phase"]),
+            tide_advice=str(cal["tide_advice"]),
+            actions=list(z_adv["immediate_actions"]),
+            channel=z_channel,
+            sent_time_str=sent_now,
+            is_emergency_scenario=emergency_mode,
+        )
+
+        plain_txt = build_zalo_alert_plain_text(
+            farmer_name=z_name,
+            province=z_prov,
+            zone_label=str(z_snap["zone_label"]),
+            farming_type=z_ftype,
+            period_text=str(z_snap["period_text"]),
+            spei_3m=z_snap["spei_3m"],
+            temp_c=z_snap["temp_c"],
+            precip_mm=z_snap["precip_mm"],
+            tide_phase=str(cal["tide_phase"]),
+            tide_advice=str(cal["tide_advice"]),
+            actions=list(z_adv["immediate_actions"]),
+            channel=z_channel,
+            sent_time_str=sent_now,
+            is_emergency_scenario=emergency_mode,
+        )
+
+        za1, za2 = st.columns([1.4, 2.6], vertical_alignment="center")
+        with za1:
+            fname_slug = "khan_cap_2020_03" if emergency_mode else f"{sel_year}_{sel_month:02d}"
+            st.download_button(
+                label="Tải mẫu bản tin (.txt)",
+                data=plain_txt.encode("utf-8-sig"),
+                file_name=f"droughtlens_zalo_alert_{fname_slug}.txt",
+                mime="text/plain",
+                icon=":material/download:",
+                width="stretch",
+                key="home_download_zalo_txt",
+            )
+        with za2:
+            with st.expander("Xem / Sao chép nội dung tin nhắn dạng văn bản thuần", expanded=False):
+                st.code(plain_txt, language=None)
 
 
 # ==============================================================================
@@ -788,26 +798,13 @@ for row_i in range(0, len(news_items), 3):
     chunk = news_items[row_i : row_i + 3]
     n_cols = st.columns(3, gap="medium")
     for col_i, art in enumerate(chunk):
-        safe_title = html.escape(art["title"])
-        safe_source = html.escape(art["source"])
-        safe_pub = html.escape(art["published"])
-        safe_summary = html.escape(art["summary"])
-        safe_link = html.escape(art["link"], quote=True)
         with n_cols[col_i]:
-            st.markdown(
-                f"""
-                <div class="dl-news-card">
-                    <div>
-                        <div class="dl-news-meta">{safe_source} · {safe_pub}</div>
-                        <div class="dl-news-title">{safe_title}</div>
-                        <p class="dl-news-summary">{safe_summary}</p>
-                    </div>
-                    <div>
-                        <a class="dl-news-link" href="{safe_link}" target="_blank" rel="noopener noreferrer">
-                            Đọc bài viết gốc →
-                        </a>
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+            render_news_card(
+                title=art["title"],
+                source=art["source"],
+                published=art["published"],
+                summary=art["summary"],
+                link=art["link"],
+                image_url=art.get("image_url", ""),
+                fallback_image_url=art.get("fallback_image_url", ""),
             )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import math
 import re
@@ -10,7 +11,21 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+NEWS_COVERS_DIR = PROJECT_ROOT / "app" / "assets" / "news_covers"
+COVER_FILES: list[str] = [
+    "cover_01_irrigation.svg",
+    "cover_02_mekong.svg",
+    "cover_03_rice.svg",
+    "cover_04_orchard.svg",
+    "cover_05_enso.svg",
+    "cover_06_aquaculture.svg",
+]
+_IMG_SRC_RE = re.compile(r"""<img[^>]+src=["']([^"']+)["']""", re.IGNORECASE)
 
 # ==============================================================================
 # 1. THUẬT TOÁN ÂM LỊCH VIỆT NAM (UTC+7 — HỒ NGỌC ĐỨC), CAN CHI & 24 TIẾT KHÍ
@@ -266,6 +281,7 @@ FALLBACK_MEKONG_NEWS: list[dict[str, str]] = [
         "published": "Cập nhật định kỳ mùa khô",
         "summary": "Các tỉnh ven biển ĐBSCL tăng cường kiểm tra độ mặn theo nhịp triều cường đầu và giữa tháng Âm lịch để đóng mở cống hợp lý.",
         "link": "https://vnexpress.net/chu-de/han-man-o-mien-tay-3130",
+        "cover_file": "cover_01_irrigation.svg",
     },
     {
         "title": "Theo dõi diễn biến dòng chảy thượng nguồn Mê Kông và độ trễ 1–2 tháng về hạ lưu",
@@ -273,6 +289,7 @@ FALLBACK_MEKONG_NEWS: list[dict[str, str]] = [
         "published": "Tư liệu chuyên môn",
         "summary": "Biến động lượng mưa thượng nguồn có tương quan chặt với chỉ số SPEI-3m tại 13 tỉnh ĐBSCL, là tín hiệu cảnh báo sớm quan trọng.",
         "link": "https://www.mrcmekong.org/",
+        "cover_file": "cover_02_mekong.svg",
     },
     {
         "title": "Khuyến cáo kỹ thuật tưới ngập khô xen kẽ (AWD) giúp giảm 20–30% nhu cầu nước cho lúa",
@@ -280,6 +297,7 @@ FALLBACK_MEKONG_NEWS: list[dict[str, str]] = [
         "published": "Hướng dẫn canh tác",
         "summary": "Áp dụng tưới tiết kiệm và ưu tiên giống ngắn ngày chịu mặn nhẹ giúp nông hộ giảm thiểu rủi ro khi độ ẩm đất tầng mặt suy giảm.",
         "link": "https://vnexpress.net/tag/dong-bang-song-cuu-long-64348",
+        "cover_file": "cover_03_rice.svg",
     },
     {
         "title": "Bảo vệ vườn cây ăn trái đặc sản vùng ven biển trước ngưỡng mặn 0.5–1‰",
@@ -287,6 +305,7 @@ FALLBACK_MEKONG_NEWS: list[dict[str, str]] = [
         "published": "Khuyến nghị mùa vụ",
         "summary": "Sầu riêng, chôm chôm và măng cụt rất nhạy cảm với độ mặn; nhà vườn cần tủ gốc giữ ẩm và đo mặn mương vườn trước khi tưới.",
         "link": "https://vnexpress.net/tag/xam-nhap-man-412054",
+        "cover_file": "cover_04_orchard.svg",
     },
     {
         "title": "Tác động của chu kỳ ENSO (El Niño / La Niña) tới phân bố mưa và mùa kiệt Tây Nam Bộ",
@@ -294,6 +313,7 @@ FALLBACK_MEKONG_NEWS: list[dict[str, str]] = [
         "published": "Phân tích khí hậu",
         "summary": "Trong các pha El Niño mạnh, nền nhiệt tăng và mưa trái mùa giảm sâu làm tăng bốc thoát hơi tiềm năng và kéo dài đợt hạn mặn.",
         "link": "https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/ensostuff/ONI_v5.php",
+        "cover_file": "cover_05_enso.svg",
     },
     {
         "title": "Giải pháp trữ nước sinh hoạt và điều tiết ao lắng cho mô hình Tôm – Lúa vùng bán đảo Cà Mau",
@@ -301,11 +321,68 @@ FALLBACK_MEKONG_NEWS: list[dict[str, str]] = [
         "published": "Sổ tay ứng phó hạn mặn",
         "summary": "Nông hộ cần duy trì ao lắng chủ động, dự phòng bồn/túi trữ nước ngọt tối thiểu 15–30 ngày trong các đợt nắng nóng kéo dài.",
         "link": "https://vnexpress.net/rss/thoi-su.rss",
+        "cover_file": "cover_06_aquaculture.svg",
     },
 ]
 
 
-def _clean_html_summary(raw_desc: str, max_len: int = 145) -> str:
+@lru_cache(maxsize=16)
+def load_local_cover_data_uri(cover_filename: str) -> str:
+    """Đọc ảnh SVG bìa cục bộ từ `app/assets/news_covers/` sang Data URI (không bao giờ lỗi mạng)."""
+    path = NEWS_COVERS_DIR / cover_filename
+    if not path.exists():
+        path = NEWS_COVERS_DIR / COVER_FILES[0]
+    if not path.exists():
+        return ""
+    b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:image/svg+xml;base64,{b64}"
+
+
+def _pick_cover_for_text(text: str, idx: int = 0) -> str:
+    low = text.lower()
+    if any(k in low for k in ("tôm", "thủy sản", "ao lắng", "trữ nước")):
+        return "cover_06_aquaculture.svg"
+    if any(k in low for k in ("cây ăn trái", "sầu riêng", "vườn", "măng cụt")):
+        return "cover_04_orchard.svg"
+    if any(k in low for k in ("enso", "el nino", "la nina", "nắng nóng", "nhiệt độ")):
+        return "cover_05_enso.svg"
+    if any(k in low for k in ("thượng nguồn", "mê kông", "mekong", "dòng chảy")):
+        return "cover_02_mekong.svg"
+    if any(k in low for k in ("lúa", "gạo", "awd", "vụ đông xuân")):
+        return "cover_03_rice.svg"
+    return COVER_FILES[idx % len(COVER_FILES)]
+
+
+def extract_rss_image_url(item: ET.Element) -> str | None:
+    """Trích xuất URL ảnh đại diện từ thẻ RSS theo ưu tiên: enclosure -> media:content -> img trong description."""
+    # 1. Thẻ <enclosure url="..." type="image/...">
+    enclosure = item.find("enclosure")
+    if enclosure is not None:
+        enc_url = (enclosure.attrib.get("url") or "").strip()
+        enc_type = (enclosure.attrib.get("type") or "").lower()
+        if enc_url and (not enc_type or enc_type.startswith("image/")):
+            return enc_url
+
+    # 2. Thẻ <media:content> hoặc <media:thumbnail> (hỗ trợ namespace mrss / media)
+    for child in item:
+        tag_local = child.tag.split("}")[-1].lower() if "}" in child.tag else child.tag.lower()
+        if tag_local in ("content", "thumbnail"):
+            m_url = (child.attrib.get("url") or "").strip()
+            if m_url:
+                return m_url
+
+    # 3. Regex tìm <img src="..."> bên trong <description>
+    raw_desc = item.findtext("description") or ""
+    unescaped_desc = html.unescape(raw_desc)
+    match = _IMG_SRC_RE.search(unescaped_desc)
+    if match:
+        img_url = match.group(1).strip()
+        if img_url.startswith(("http://", "https://")):
+            return img_url
+    return None
+
+
+def _clean_html_summary(raw_desc: str, max_len: int = 175) -> str:
     text = re.sub(r"<[^>]+>", " ", raw_desc or "")
     text = html.unescape(" ".join(text.split()))
     if len(text) > max_len:
@@ -323,15 +400,34 @@ def _format_pub_date(raw_date: str) -> str:
         return raw_date[:22]
 
 
+def _hydrate_fallback_items(max_items: int) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for idx, fb in enumerate(FALLBACK_MEKONG_NEWS[:max_items]):
+        cover_uri = load_local_cover_data_uri(fb.get("cover_file", COVER_FILES[idx % len(COVER_FILES)]))
+        out.append(
+            {
+                "title": fb["title"],
+                "source": fb["source"],
+                "published": fb["published"],
+                "summary": fb["summary"],
+                "link": fb["link"],
+                "image_url": cover_uri,
+                "fallback_image_url": cover_uri,
+            }
+        )
+    return out
+
+
 def fetch_mekong_weather_news(
     max_items: int = 6,
     timeout: float = 4.0,
 ) -> tuple[list[dict[str, str]], bool]:
-    """Lấy tin tức mới nhất từ RSS công khai (ưu tiên từ khóa thời tiết/hạn mặn ĐBSCL), có 6 tin dự phòng."""
+    """Lấy tin tức mới nhất từ RSS công khai (kèm thumbnail tự động) và 6 bản tin dự phòng có ảnh bìa."""
     matched: list[dict[str, str]] = []
     general: list[dict[str, str]] = []
     seen_titles: set[str] = set()
     any_feed_ok = False
+    art_idx = 0
 
     for source_name, url in RSS_FEEDS:
         try:
@@ -352,12 +448,18 @@ def fetch_mekong_weather_news(
                     continue
                 seen_titles.add(title)
                 haystack = f"{title} {desc}".lower()
+                cover_uri = load_local_cover_data_uri(_pick_cover_for_text(haystack, art_idx))
+                rss_img = extract_rss_image_url(item)
+                art_idx += 1
+
                 article = {
                     "title": title,
                     "source": source_name,
                     "published": pub,
                     "summary": desc or "Nhấn để xem nội dung chi tiết bài viết gốc.",
                     "link": link or url,
+                    "image_url": rss_img or cover_uri,
+                    "fallback_image_url": cover_uri,
                 }
                 if any(kw in haystack for kw in NEWS_KEYWORDS):
                     matched.append(article)
@@ -367,13 +469,13 @@ def fetch_mekong_weather_news(
             continue
 
     if not any_feed_ok:
-        return FALLBACK_MEKONG_NEWS[:max_items], False
+        return _hydrate_fallback_items(max_items), False
 
     combined = matched[:max_items]
     if len(combined) < max_items:
         combined.extend(general[: max_items - len(combined)])
     if len(combined) < max_items:
-        for fb in FALLBACK_MEKONG_NEWS:
+        for fb in _hydrate_fallback_items(len(FALLBACK_MEKONG_NEWS)):
             if len(combined) >= max_items:
                 break
             if fb["title"] not in seen_titles:
