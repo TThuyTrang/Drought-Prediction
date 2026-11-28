@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from app.config import DEMO_MODE
 from app.components.theme import PALETTE
 from app.components.ui_cards import (
     render_callout_card,
@@ -37,7 +38,6 @@ DatabaseManager = _db_mod.DatabaseManager
 ROLE_BADGE_STYLES = _db_mod.ROLE_BADGE_STYLES
 ROLE_LABELS = _db_mod.ROLE_LABELS
 has_permission = _db_mod.has_permission
-is_demo_mode = _db_mod.is_demo_mode
 run_full_health_check = _health_mod.run_full_health_check
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -107,7 +107,7 @@ current_username = str(user.get("username", "")).strip()
 session_role = str(user.get("role", "guest")).strip()
 role_label = ROLE_LABELS.get(session_role, session_role)
 access_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-demo_enabled = is_demo_mode()
+demo_enabled = DEMO_MODE
 
 # Xác minh kép: vừa kiểm tra quyền phiên, vừa đối chiếu trực tiếp từ SQLite
 is_verified_admin = (
@@ -186,9 +186,17 @@ if not is_verified_admin:
                     st.error(switch_msg)
         else:
             st.info(
-                "Vui lòng đăng nhập bằng tài khoản Quản trị viên tại thanh bên trái (Xác thực tài khoản).",
+                "Chế độ vận hành thực tế (Production Mode) đang bật. Vui lòng đăng nhập bằng tài khoản Quản trị viên có thẩm quyền.",
                 icon=":material/lock:",
             )
+            p4_b1, p4_b2 = st.columns(2, gap="medium")
+            with p4_b1:
+                if st.button("Quay lại Trang chủ", key="p4_back_home_btn", icon=":material/home:", width="stretch"):
+                    st.switch_page("pages/0_Trang_chu.py")
+            with p4_b2:
+                if st.button("Đăng nhập tài khoản Quản trị viên", key="p4_goto_login_btn", type="primary", icon=":material/login:", width="stretch"):
+                    st.session_state["home_auth_panel"] = "login"
+                    st.switch_page("pages/0_Trang_chu.py")
     st.stop()
 
 

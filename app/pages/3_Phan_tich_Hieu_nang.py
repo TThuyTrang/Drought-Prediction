@@ -20,8 +20,10 @@ from sklearn.metrics import (
 )
 import streamlit as st
 
+from app.config import DEMO_MODE
 from app.components.theme import PALETTE, classify_wmo_level
-from app.components.ui_cards import render_kpi_card, render_page_header
+from app.components.ui_cards import render_callout_card, render_kpi_card, render_page_header
+from drought_prediction.database.db_manager import DatabaseManager, has_permission
 
 # ==============================================================================
 # CẤU HÌNH ĐƯỜNG DẪN & HẰNG SỐ KHOA HỌC
@@ -977,6 +979,57 @@ render_page_header(
     subtitle="Phân tích động lực thủy văn lưu vực Mekong và đánh giá định lượng các mô hình dự báo hạn hán Basin-Aware v2 (2000–2025).",
     badge_text="Nghiên cứu Khoa học · Basin-Aware v2",
 )
+
+# Kiểm soát quyền RBAC: chỉ cho phép Chuyên viên Thủy văn (specialist) & Quản trị viên (admin)
+_p3_db: DatabaseManager = st.session_state.get("db_manager") or DatabaseManager(
+    PROJECT_ROOT / "data" / "drought_app.db"
+)
+_p3_user = st.session_state.get("current_user") or {"username": "nongdan_dbscl", "role": "guest"}
+_p3_role = str(_p3_user.get("role", "guest"))
+
+if not has_permission(_p3_role, "view_analytics"):
+    with st.container(border=True):
+        render_callout_card(
+            title="Phân hệ Phân tích Hiệu năng Mô hình dành cho Chuyên viên & Quản trị viên",
+            body=(
+                "Khu vực phân tích động lực thủy văn chuyên sâu và đánh giá định lượng mô hình AI "
+                "chỉ dành cho tài khoản Chuyên viên Thủy văn hoặc Quản trị viên. "
+                "Nông dân / Khách vui lòng sử dụng Trang chủ hoặc Giám sát & Bản đồ."
+            ),
+            variant="pink",
+        )
+        p3_b1, p3_b2 = st.columns(2, gap="medium")
+        with p3_b1:
+            if st.button("Quay lại Trang chủ", key="p3_back_home_btn", icon=":material/home:", width="stretch"):
+                st.switch_page("pages/0_Trang_chu.py")
+        with p3_b2:
+            if DEMO_MODE:
+                if st.button(
+                    "🌊 Chuyển nhanh sang Chuyên viên Thủy văn",
+                    key="p3_quick_upgrade_specialist",
+                    type="primary",
+                    width="stretch",
+                ):
+                    spec_u, msg = _p3_db.demo_switch_to_user(
+                        "chuyenvien_kttv",
+                        actor_username=str(_p3_user.get("username", "guest")),
+                        demo_mode=DEMO_MODE,
+                    )
+                    if spec_u:
+                        st.session_state["current_user"] = spec_u
+                        st.session_state["auth_notice"] = msg
+                        st.rerun()
+            else:
+                if st.button(
+                    "Đăng nhập tài khoản Chuyên viên",
+                    key="p3_goto_login_btn",
+                    type="primary",
+                    icon=":material/login:",
+                    width="stretch",
+                ):
+                    st.session_state["home_auth_panel"] = "login"
+                    st.switch_page("pages/0_Trang_chu.py")
+    st.stop()
 
 gold_df, gold_issues = load_gold_dataset(str(GOLD_PARQUET_PATH))
 metrics_df, metrics_issues = load_metrics_comparison(str(METRICS_CSV_PATH))

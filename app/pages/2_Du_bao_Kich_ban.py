@@ -11,6 +11,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from app.config import DEMO_MODE
 from app.components.theme import PALETTE, classify_wmo_level
 from app.components.ui_cards import (
     render_callout_card,
@@ -77,11 +78,14 @@ def _run_cached_scenario(
 
 
 def _upgrade_to_specialist(db: DatabaseManager) -> None:
-    """Chuyển nhanh 1-click sang vai trò Chuyên viên Thủy văn cho buổi trình diễn."""
-    spec_user = db.get_user_by_role("specialist") or db.get_user_by_username("chuyenvien_kttv")
+    """Chuyển nhanh 1-click sang vai trò Chuyên viên Thủy văn (chỉ hoạt động khi DEMO_MODE = True)."""
+    if not DEMO_MODE:
+        return
+    actor = str(st.session_state.get("current_user", {}).get("username", "guest"))
+    spec_user, msg = db.demo_switch_to_user("chuyenvien_kttv", actor_username=actor, demo_mode=DEMO_MODE)
     if spec_user:
         st.session_state["current_user"] = spec_user
-        st.session_state["auth_notice"] = f"Đã chuyển sang vai trò {ROLE_LABELS['specialist']}."
+        st.session_state["auth_notice"] = msg
 
 
 def _apply_preset(
@@ -308,26 +312,33 @@ if not has_permission(role, "run_scenario"):
         render_callout_card(
             title="Chức năng Mô phỏng Kịch bản dành cho Chuyên viên Thủy văn & Quản trị viên",
             body=(
-                "Bạn đang truy cập với vai trò Nông dân / Khách (guest). Để điều chỉnh các biến số "
-                "ngoại sinh (mưa thượng nguồn Mê Kông, ENSO ONI, PET), chạy suy luận thời gian thực "
-                "và lưu nhật ký dự báo vào CSDL, vui lòng chuyển sang vai trò Chuyên viên Thủy văn."
+                "Tài khoản hiện tại không có thẩm quyền truy cập phân hệ mô phỏng kịch bản lưu vực và lưu nhật ký dự báo. "
+                "Vui lòng đăng nhập bằng tài khoản Chuyên viên Thủy văn hoặc Quản trị viên để tiếp tục."
             ),
             variant="pink",
         )
-        col_btn, col_info = st.columns([2.2, 3.8], vertical_alignment="center")
-        with col_btn:
-            st.button(
-                "🌊 Chuyển nhanh sang Chuyên viên Thủy văn",
-                key="p2_quick_upgrade_specialist",
-                type="primary",
-                width="stretch",
-                on_click=_upgrade_to_specialist,
-                args=(db,),
-            )
-        with col_info:
-            st.caption(
-                "Nút chuyển nhanh 1-click dùng tài khoản mẫu `chuyenvien_kttv` để thuận tiện trình diễn trước hội đồng."
-            )
+        if DEMO_MODE:
+            col_btn, col_info = st.columns([2.2, 3.8], vertical_alignment="center")
+            with col_btn:
+                st.button(
+                    "🌊 Chuyển nhanh sang Chuyên viên Thủy văn",
+                    key="p2_quick_upgrade_specialist",
+                    type="primary",
+                    width="stretch",
+                    on_click=_upgrade_to_specialist,
+                    args=(db,),
+                )
+            with col_info:
+                st.caption("Chế độ Demo đang bật (`DROUGHTLENS_DEMO_MODE=true`).")
+        else:
+            b_home, b_login = st.columns(2, gap="medium")
+            with b_home:
+                if st.button("Quay lại Trang chủ", key="p2_back_home_btn", icon=":material/home:", width="stretch"):
+                    st.switch_page("pages/0_Trang_chu.py")
+            with b_login:
+                if st.button("Đăng nhập tài khoản Chuyên viên", key="p2_goto_login_btn", type="primary", icon=":material/login:", width="stretch"):
+                    st.session_state["home_auth_panel"] = "login"
+                    st.switch_page("pages/0_Trang_chu.py")
     st.stop()
 
 
