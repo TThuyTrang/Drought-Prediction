@@ -8,15 +8,19 @@ from typing import Any
 
 import streamlit as st
 
+from app.components import ui_cards as _ui_mod
+from app.config import DEMO_MODE
 from drought_prediction.database import db_manager as _db_mod
 
+if not hasattr(_ui_mod, "render_brand_logo"):
+    _ui_mod = importlib.reload(_ui_mod)
 if not hasattr(_db_mod, "is_demo_mode"):
     _db_mod = importlib.reload(_db_mod)
 
+render_brand_logo = _ui_mod.render_brand_logo
 DatabaseManager = _db_mod.DatabaseManager
 ROLE_BADGE_STYLES = _db_mod.ROLE_BADGE_STYLES
 ROLE_LABELS = _db_mod.ROLE_LABELS
-is_demo_mode = _db_mod.is_demo_mode
 
 DEMO_ROLE_BUTTONS: list[tuple[str, str, str]] = [
     ("guest", "🌾 Khách / Nông dân", "nongdan_dbscl"),
@@ -42,13 +46,14 @@ def ensure_session_user(db: DatabaseManager) -> dict[str, Any]:
 
 def _switch_demo_role(db: DatabaseManager, target_role: str, fallback_uname: str) -> None:
     """Callback chuyển nhanh vai trò Demo có kiểm soát qua dịch vụ xác thực CSDL."""
-    if not is_demo_mode():
+    if not DEMO_MODE:
         st.session_state["auth_notice"] = "Chế độ chuyển vai trò Demo đang tắt."
         return
     actor_uname = str(st.session_state.get("current_user", {}).get("username", "demo_session"))
     switched, msg = db.demo_switch_to_user(
         target_username=fallback_uname,
         actor_username=actor_uname,
+        demo_mode=DEMO_MODE,
     )
     if switched is None:
         fallback_user = db.get_user_by_role(target_role)
@@ -56,6 +61,7 @@ def _switch_demo_role(db: DatabaseManager, target_role: str, fallback_uname: str
             switched, msg = db.demo_switch_to_user(
                 target_username=str(fallback_user["username"]),
                 actor_username=actor_uname,
+                demo_mode=DEMO_MODE,
             )
     if switched:
         st.session_state["current_user"] = switched
@@ -72,12 +78,18 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
     badge = ROLE_BADGE_STYLES.get(role, ROLE_BADGE_STYLES["guest"])
 
     with st.sidebar:
-        # 1. Logo & tên hệ thống
+        # 1. Logo SVG độc quyền & tên hệ thống
+        sb_logo = render_brand_logo(size=38, with_glass_badge=True, inline=True)
         st.markdown(
-            """
-            <div class="dl-brand-box">
-                <div class="dl-brand-title">💧 DroughtLens ĐBSCL</div>
-                <p class="dl-brand-sub">Giám sát & Dự báo Hạn hán Lưu vực Mê Kông · Basin-Aware v2</p>
+            f"""
+            <div class="dl-brand-box" style="background:linear-gradient(135deg, #064e3b 0%, #0f766e 55%, #0369a1 100%);">
+                <div style="display:flex; align-items:center; gap:0.65rem;">
+                    {sb_logo}
+                    <div>
+                        <div class="dl-brand-title">DroughtLens ĐBSCL</div>
+                        <p class="dl-brand-sub">Giám sát &amp; Dự báo Hạn hán · Basin-Aware v2</p>
+                    </div>
+                </div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -110,8 +122,8 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
                 f"🌾 Hồ sơ theo dõi: **{farmer_prof['province']}** · {farmer_prof.get('farming_type', 'Lúa')}"
             )
 
-        # 3. Khu vực Chuyển nhanh vai trò (Demo) — chỉ hiển thị khi DEMO_MODE bật
-        if is_demo_mode():
+        # 3. Khu vực Chuyển nhanh vai trò (Demo) — chỉ hiển thị khi DEMO_MODE = True
+        if DEMO_MODE:
             st.markdown('<div class="dl-section-label">Chuyển nhanh vai trò (Demo)</div>', unsafe_allow_html=True)
             for target_role, btn_label, fallback_uname in DEMO_ROLE_BUTTONS:
                 is_active = role == target_role
@@ -128,14 +140,28 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
             st.caption(f"✓ {st.session_state.pop('auth_notice')}")
 
         # 4. Form đăng nhập & đăng ký tài khoản
-        st.markdown('<div class="dl-section-label">Tài khoản & Đăng ký</div>', unsafe_allow_html=True)
+        st.markdown('<div class="dl-section-label">Tài khoản &amp; Xác thực</div>', unsafe_allow_html=True)
+        if st.session_state.get("is_authenticated", False):
+            if st.button("Đăng xuất", key="sidebar_logout_btn", icon=":material/logout:", width="stretch"):
+                st.session_state["is_authenticated"] = False
+                st.session_state["current_user"] = db.get_user_by_role("guest") or {
+                    "id": 0,
+                    "username": "nongdan_dbscl",
+                    "full_name": "Khách truy cập",
+                    "role": "guest",
+                    "role_label": ROLE_LABELS["guest"],
+                    "organization": "Đồng bằng sông Cửu Long",
+                }
+                st.session_state["auth_notice"] = "Đã đăng xuất khỏi phiên làm việc."
+                st.rerun()
+
         with st.expander("🔐 Đăng nhập / Đăng ký tài khoản", expanded=False):
             tab_login, tab_reg = st.tabs(["Đăng nhập", "Đăng ký"])
             with tab_login:
                 with st.form("sidebar_standard_login", clear_on_submit=False):
                     username_in = st.text_input(
                         "Tên đăng nhập",
-                        placeholder="VD: chuyenvien_kttv",
+                        placeholder="Nhập tên đăng nhập...",
                     )
                     password_in = st.text_input(
                         "Mật khẩu",
@@ -148,18 +174,13 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
                     auth_user = db.authenticate_user(username_in, password_in)
                     if auth_user is not None:
                         st.session_state["current_user"] = auth_user
+                        st.session_state["is_authenticated"] = True
                         st.session_state["auth_notice"] = (
                             f"Đăng nhập thành công: {auth_user['full_name']} ({auth_user['role_label']})."
                         )
                         st.rerun()
                     else:
                         st.error("Sai tên đăng nhập hoặc mật khẩu. Vui lòng thử lại.")
-
-                if is_demo_mode():
-                    st.caption(
-                        "Chế độ Demo đang bật: bạn có thể dùng nút chuyển nhanh vai trò ở trên "
-                        "hoặc đăng nhập tài khoản đã cấp trong CSDL."
-                    )
 
             with tab_reg:
                 with st.form("sidebar_farmer_register", clear_on_submit=True):
@@ -182,6 +203,7 @@ def render_sidebar(db: DatabaseManager) -> dict[str, Any]:
                         )
                         if ok and created:
                             st.session_state["current_user"] = created
+                            st.session_state["is_authenticated"] = True
                             st.session_state["auth_notice"] = msg
                             st.rerun()
                         else:

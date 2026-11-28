@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <defs>
+    <linearGradient id="sky6" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0369a1"/>
+      <stop offset="100%" stop-color="#7dd3fc"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#sky6)"/>
+  <rect y="190" width="640" height="170" fill="#0f766e"/>
+  <rect x="70" y="215" width="220" height="105" rx="14" fill="#38bdf8" stroke="#e0f2fe" stroke-width="4"/>
+  <rect x="350" y="215" width="220" height="105" rx="14" fill="#0ea5e9" stroke="#e0f2fe" stroke-width="4"/>
+  <path d="M105 268 Q145 252 185 268 T255 268" fill="none" stroke="#ffffff" stroke-width="4" opacity="0.8"/>
+  <path d="M385 268 Q425 252 465 268 T535 268" fill="none" stroke="#ffffff" stroke-width="4" opacity="0.8"/>
+  <text x="28" y="48" font-family="sans-serif" font-size="18" font-weight="700" fill="#ffffff">THỦY SẢN TÔM – LÚA &amp; TRỮ NƯỚC NGỌT</text>
+</svg>

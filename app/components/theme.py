@@ -119,7 +119,7 @@ def inject_custom_css() -> None:
     """Tiêm hệ thống CSS tùy chỉnh toàn cục cho giao diện DroughtLens ĐBSCL."""
     css = f"""
     <style>
-    @import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&family=JetBrains+Mono:wght@500;600&display=swap');
 
     :root {{
         --dl-bg-page: {PALETTE["bg_page"]};
@@ -135,17 +135,21 @@ def inject_custom_css() -> None:
         --dl-text-primary: {PALETTE["text_primary"]};
         --dl-text-secondary: {PALETTE["text_secondary"]};
         --dl-text-muted: {PALETTE["text_muted"]};
-        --dl-border: {PALETTE["border_soft"]};
+        --dl-border: rgba(15, 118, 110, 0.12);
     }}
 
     html, body, [class*="css"] {{
-        font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         color: var(--dl-text-primary);
         font-size: 15px;
-        line-height: 1.55;
+        line-height: 1.56;
     }}
 
-    /* Chuẩn hóa nhịp điệu văn bản, nút bấm và căn chỉnh toàn ứng dụng */
+    h1, h2, h3, .dl-header-title, .dl-topbar-logo, .dl-kpi-value, .dl-hero-temp, .dl-news-title, .dl-prov-tile-name {{
+        font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }}
+
+    /* Chuẩn hóa nhịp điệu văn bản, nút bấm và hiệu ứng tương tác mượt mà */
     [data-testid="stMarkdownContainer"] p,
     [data-testid="stMarkdownContainer"] li {{
         font-size: 15px;
@@ -156,30 +160,153 @@ def inject_custom_css() -> None:
     .stFormSubmitButton > button,
     .stDownloadButton > button {{
         min-height: 42px;
-        padding: 0.48rem 0.95rem;
+        padding: 0.48rem 0.98rem;
         border-radius: 10px;
+        font-family: 'Inter', sans-serif;
         font-size: 14.5px;
         font-weight: 600;
         line-height: 1.35;
         white-space: normal;
         word-break: break-word;
+        transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
     }}
 
-    /* Nền ứng dụng sáng thanh thoát */
+    .stButton > button[kind="primary"],
+    .stFormSubmitButton > button[kind="primary"] {{
+        background: linear-gradient(135deg, #0f766e 0%, #0284c7 100%);
+        border: 1px solid rgba(15, 118, 110, 0.25);
+        color: #ffffff;
+        box-shadow: 0 4px 12px rgba(15, 118, 110, 0.22);
+    }}
+
+    .stButton > button[kind="primary"]:hover,
+    .stFormSubmitButton > button[kind="primary"]:hover {{
+        transform: translateY(-1px);
+        box-shadow: 0 6px 16px rgba(15, 118, 110, 0.30);
+        filter: brightness(1.04);
+    }}
+
+    .stButton > button[kind="secondary"]:hover,
+    .stDownloadButton > button:hover {{
+        transform: translateY(-1px);
+        border-color: rgba(15, 118, 110, 0.35);
+        background-color: #f0fdfa;
+        box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+    }}
+
+    /* Nền ứng dụng trang nhã: chuyển sắc xanh mây trời – xanh sông nước – kem nhạt + vân chấm mảnh */
+    .stApp,
     [data-testid="stAppViewContainer"] {{
-        background-color: var(--dl-bg-page);
+        background-color: #f4f9fb;
+        background-image:
+            radial-gradient(rgba(14, 116, 144, 0.055) 1px, transparent 1px),
+            linear-gradient(155deg, #edf7fc 0%, #f3fbf7 48%, #fdfbf5 100%);
+        background-size: 24px 24px, 100% 100%;
+        background-attachment: fixed;
     }}
 
     [data-testid="stHeader"] {{
-        background: rgba(248, 250, 252, 0.85);
+        background: rgba(244, 249, 251, 0.82);
         backdrop-filter: blur(8px);
-        border-bottom: 1px solid rgba(226, 232, 240, 0.7);
+        border-bottom: 1px solid rgba(203, 213, 225, 0.55);
     }}
 
     .main .block-container {{
-        padding-top: 1.65rem;
+        padding-top: 1.1rem;
         padding-bottom: 2.75rem;
-        max-width: 1360px;
+        max-width: 1380px;
+    }}
+
+    /* Các khối container/card có viền dùng nền trắng sáng nổi tinh tế, tương phản cao */
+    [data-testid="stVerticalBlockBorderWrapper"] {{
+        background-color: rgba(255, 255, 255, 0.96);
+        border: 1px solid rgba(15, 118, 110, 0.12) !important;
+        border-radius: 16px !important;
+        box-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06);
+    }}
+
+    /* Thanh trên cùng (Modern Glass & Deep Gradient Header) */
+    .dl-topbar-banner {{
+        background: linear-gradient(135deg, #064e3b 0%, #0f766e 52%, #0369a1 100%);
+        color: #ffffff;
+        border-radius: 18px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        padding: 1.05rem 1.45rem;
+        margin-bottom: 0.78rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.85rem;
+        box-shadow: 0 12px 28px -6px rgba(6, 78, 59, 0.28);
+    }}
+
+    .dl-topbar-brand-wrap {{
+        display: flex;
+        align-items: center;
+        gap: 0.88rem;
+    }}
+
+    .dl-logo-glass {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 7px;
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        box-shadow: 0 4px 14px rgba(6, 78, 59, 0.22);
+        flex-shrink: 0;
+    }}
+
+    .dl-logo-glass-light {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 8px;
+        border-radius: 16px;
+        background: linear-gradient(135deg, rgba(6, 78, 59, 0.92) 0%, rgba(3, 105, 161, 0.92) 100%);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        box-shadow: 0 6px 18px rgba(15, 118, 110, 0.22);
+        flex-shrink: 0;
+    }}
+
+    .dl-topbar-logo {{
+        font-size: 21px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        color: #ffffff;
+        line-height: 1.2;
+    }}
+
+    .dl-topbar-tagline {{
+        font-size: 13.5px;
+        color: rgba(240, 253, 250, 0.9);
+        margin-top: 0.16rem;
+    }}
+
+    .dl-topbar-meta {{
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.48rem;
+    }}
+
+    .dl-topbar-chip {{
+        display: inline-flex;
+        align-items: center;
+        gap: 0.32rem;
+        padding: 0.28rem 0.76rem;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(8px);
+        border: 1px solid rgba(255, 255, 255, 0.26);
+        color: #ffffff;
+        font-size: 12.5px;
+        font-weight: 600;
+        white-space: nowrap;
     }}
 
     /* Sidebar mềm mại */
@@ -245,20 +372,32 @@ def inject_custom_css() -> None:
         white-space: nowrap;
     }}
 
-    /* Thẻ KPI */
+    /* Thẻ KPI nổi hiện đại với dải màu trên và watermark góc */
     .dl-kpi-card {{
-        background-color: var(--dl-bg-card);
-        border: 1px solid var(--dl-border);
-        border-radius: 14px;
-        padding: 1.05rem 1.15rem;
-        box-shadow: 0 2px 10px {PALETTE["shadow"]};
-        transition: transform 0.16s ease, box-shadow 0.16s ease;
+        position: relative;
+        overflow: hidden;
+        background-color: rgba(255, 255, 255, 0.96);
+        border: 1px solid rgba(15, 118, 110, 0.12);
+        border-radius: 15px;
+        padding: 1.1rem 1.2rem;
+        box-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06);
+        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
         height: 100%;
     }}
 
     .dl-kpi-card:hover {{
-        transform: translateY(-2px);
-        box-shadow: 0 8px 20px rgba(2, 132, 199, 0.08);
+        transform: translateY(-3px);
+        box-shadow: 0 12px 26px -4px rgba(15, 118, 110, 0.14);
+    }}
+
+    .dl-kpi-watermark {{
+        position: absolute;
+        right: 10px;
+        bottom: 6px;
+        width: 48px;
+        height: 48px;
+        opacity: 0.085;
+        pointer-events: none;
     }}
 
     .dl-kpi-label {{
@@ -266,16 +405,16 @@ def inject_custom_css() -> None:
         font-weight: 600;
         color: var(--dl-text-muted);
         text-transform: uppercase;
-        letter-spacing: 0.03em;
+        letter-spacing: 0.035em;
         margin-bottom: 0.42rem;
     }}
 
     .dl-kpi-value {{
-        font-family: 'Be Vietnam Pro', sans-serif;
-        font-size: 26px;
-        font-weight: 700;
+        font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+        font-size: 27px;
+        font-weight: 800;
         color: var(--dl-text-primary);
-        line-height: 1.22;
+        line-height: 1.2;
         margin-bottom: 0.35rem;
     }}
 
@@ -692,17 +831,25 @@ def inject_custom_css() -> None:
     }}
 
     .dl-prov-tile {{
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 0.78rem 0.88rem;
-        margin-bottom: 0.45rem;
+        background: rgba(255, 255, 255, 0.96);
+        border: 1px solid rgba(15, 118, 110, 0.12);
+        border-radius: 14px;
+        padding: 0.82rem 0.92rem;
+        margin-bottom: 0.48rem;
+        box-shadow: 0 4px 16px -2px rgba(15, 23, 42, 0.055);
+        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+    }}
+
+    .dl-prov-tile:hover {{
+        transform: translateY(-2px);
+        box-shadow: 0 10px 22px -4px rgba(15, 118, 110, 0.13);
+        border-color: rgba(2, 132, 199, 0.35);
     }}
 
     .dl-prov-tile-active {{
-        background: #f0f9ff;
+        background: linear-gradient(180deg, #f0fdfa 0%, #f0f9ff 100%);
         border: 1.5px solid #0284c7;
-        box-shadow: 0 4px 12px rgba(2, 132, 199, 0.10);
+        box-shadow: 0 6px 18px rgba(2, 132, 199, 0.14);
     }}
 
     .dl-prov-tile-head {{
@@ -761,23 +908,61 @@ def inject_custom_css() -> None:
         line-height: 1.55;
     }}
 
-    /* Thẻ Tin tức Thời tiết & Hạn mặn (Lưới 3 cột) */
+    /* Thẻ Tin tức Thời tiết & Hạn mặn chuẩn báo chí (Lưới 3 cột có ảnh thumbnail) */
     .dl-news-card {{
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 0.95rem 1.05rem;
-        min-height: 205px;
+        background: rgba(255, 255, 255, 0.96);
+        border: 1px solid #dbe7ef;
+        border-radius: 14px;
+        overflow: hidden;
+        height: 100%;
+        min-height: 368px;
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        margin-bottom: 0.75rem;
+        margin-bottom: 0.95rem;
+        box-shadow: 0 3px 12px rgba(15, 23, 42, 0.045);
+        transition: box-shadow 0.2s ease, transform 0.2s ease;
+    }}
+
+    .dl-news-card:hover {{
+        box-shadow: 0 10px 24px rgba(2, 132, 199, 0.11);
+    }}
+
+    .dl-news-thumb-wrap {{
+        width: 100%;
+        height: 165px;
+        overflow: hidden;
+        background: #e0f2fe;
+        flex-shrink: 0;
+    }}
+
+    .dl-news-thumb {{
+        width: 100%;
+        height: 165px;
+        object-fit: cover;
+        display: block;
+        transition: transform 0.28s ease;
+    }}
+
+    .dl-news-card:hover .dl-news-thumb {{
+        transform: scale(1.03);
+    }}
+
+    .dl-news-body {{
+        padding: 0.9rem 1.05rem 1rem 1.05rem;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        flex: 1;
     }}
 
     .dl-news-meta {{
         font-size: 12.5px;
         color: #64748b;
         margin-bottom: 0.35rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }}
 
     .dl-news-title {{
@@ -786,6 +971,11 @@ def inject_custom_css() -> None:
         color: #0f172a;
         line-height: 1.4;
         margin: 0 0 0.45rem 0;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        min-height: 44px;
     }}
 
     .dl-news-summary {{
@@ -793,21 +983,119 @@ def inject_custom_css() -> None:
         line-height: 1.5;
         color: #475569;
         display: -webkit-box;
-        -webkit-line-clamp: 2;
+        -webkit-line-clamp: 3;
         -webkit-box-orient: vertical;
         overflow: hidden;
-        margin: 0 0 0.65rem 0;
+        margin: 0 0 0.75rem 0;
+        min-height: 63px;
     }}
 
     .dl-news-link {{
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
         font-size: 13.5px;
-        font-weight: 600;
+        font-weight: 700;
         color: #0284c7;
         text-decoration: none;
     }}
 
     .dl-news-link:hover {{
+        color: #0369a1;
         text-decoration: underline;
+    }}
+
+    /* Khung xem trước tin nhắn mô phỏng Zalo OA / SMS */
+    .dl-zalo-card {{
+        border-radius: 16px;
+        overflow: hidden;
+        border: 1px solid #bfdbfe;
+        background: #eef5fc;
+        box-shadow: 0 6px 18px rgba(0, 104, 255, 0.09);
+        margin-top: 0.65rem;
+        margin-bottom: 0.65rem;
+    }}
+
+    .dl-zalo-header {{
+        background: linear-gradient(135deg, #0068ff 0%, #0284c7 100%);
+        color: #ffffff;
+        padding: 0.72rem 1rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }}
+
+    .dl-zalo-oa-name {{
+        font-size: 14.5px;
+        font-weight: 700;
+        color: #ffffff;
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+    }}
+
+    .dl-zalo-oa-badge {{
+        display: inline-block;
+        padding: 0.14rem 0.55rem;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.2);
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #ffffff;
+    }}
+
+    .dl-zalo-body {{
+        padding: 0.9rem 1rem 0.95rem 1rem;
+    }}
+
+    .dl-zalo-bubble {{
+        background: #ffffff;
+        border: 1px solid #dbeafe;
+        border-radius: 12px;
+        padding: 0.9rem 1.05rem;
+        font-size: 14.5px;
+        line-height: 1.56;
+        color: #0f172a;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }}
+
+    .dl-zalo-emergency-banner {{
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        color: #991b1b;
+        border-radius: 8px;
+        padding: 0.45rem 0.72rem;
+        font-size: 13.5px;
+        font-weight: 700;
+        margin-bottom: 0.55rem;
+    }}
+
+    .dl-zalo-list {{
+        margin: 0.35rem 0 0.4rem 0;
+        padding-left: 1.15rem;
+    }}
+
+    .dl-zalo-list li {{
+        font-size: 14px;
+        line-height: 1.5;
+        margin-bottom: 0.28rem;
+        color: #1e293b;
+    }}
+
+    .dl-zalo-meta-row {{
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.65rem;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        padding: 0.48rem 0.7rem;
+        margin: 0.5rem 0;
+        font-size: 13.5px;
+        color: #334155;
     }}
 
     .stTabs [data-baseweb="tab-list"] {{
