@@ -125,7 +125,7 @@ streamlit run app/main.py
 | Xem bản đồ hạn hán (Trang 1) | ✓ | ✓ | ✓ |
 | Chạy dự báo (Trang 2) | ✗ | ✓ | ✓ |
 | Mô phỏng kịch bản & lưu nhật ký (Trang 2) | ✗ | ✓ | ✓ |
-| Xem phân tích hiệu năng mô hình (Trang 3) | ✓ | ✓ | ✓ |
+| Xem phân tích hiệu năng mô hình (Trang 3) | ✗ | ✓ | ✓ |
 | Quản lý tài khoản (Trang 4) | ✗ | ✗ | ✓ |
 | Thay đổi quyền RBAC (Trang 4) | ✗ | ✗ | ✓ |
 | Xem toàn bộ nhật ký dự báo & kiểm toán (Trang 4) | ✗ | ✗ | ✓ |
