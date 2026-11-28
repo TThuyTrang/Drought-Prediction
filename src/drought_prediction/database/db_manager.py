@@ -309,6 +309,39 @@ class DatabaseManager:
                 CREATE INDEX IF NOT EXISTS idx_fsub_province ON farmer_subscriptions(province);
                 CREATE INDEX IF NOT EXISTS idx_fsub_created ON farmer_subscriptions(created_at DESC);
 
+                CREATE TABLE IF NOT EXISTS pipeline_runs (
+                    run_id TEXT PRIMARY KEY,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT NOT NULL,
+                    duration_sec REAL NOT NULL DEFAULT 0.0,
+                    mode TEXT NOT NULL,
+                    target_month TEXT NOT NULL,
+                    rows_processed INTEGER NOT NULL DEFAULT 0,
+                    alert_provinces_count INTEGER NOT NULL DEFAULT 0,
+                    alerts_generated INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL,
+                    message TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_pruns_started ON pipeline_runs(started_at DESC);
+
+                CREATE TABLE IF NOT EXISTS alert_dispatches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    subscription_id INTEGER,
+                    farmer_name TEXT NOT NULL,
+                    province TEXT NOT NULL,
+                    farming_type TEXT NOT NULL,
+                    contact_channel TEXT NOT NULL DEFAULT '',
+                    target_month TEXT NOT NULL,
+                    pred_spei_3m REAL,
+                    wmo_level TEXT NOT NULL,
+                    message_content TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_adispatch_created ON alert_dispatches(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_adispatch_month_sub ON alert_dispatches(target_month, subscription_id);
+
                 CREATE TABLE IF NOT EXISTS predictions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     year INTEGER NOT NULL,
@@ -1445,6 +1478,230 @@ class DatabaseManager:
         finally:
             conn.close()
 
+    # ------------------------------------------------------------------
+    # Giám sát MLOps: `pipeline_runs` & `alert_dispatches`
+    # ------------------------------------------------------------------
+    def record_pipeline_run(
+        self,
+        run_id: str,
+        started_at: str,
+        finished_at: str,
+        duration_sec: float,
+        mode: str,
+        target_month: str,
+        rows_processed: int,
+        alert_provinces_count: int,
+        alerts_generated: int,
+        status: str,
+        message: str = "",
+    ) -> None:
+        """Ghi nhận (hoặc cập nhật lũy đẳng theo run_id) một phiên vận hành pipeline MLOps."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pipeline_runs (
+                    run_id, started_at, finished_at, duration_sec, mode,
+                    target_month, rows_processed, alert_provinces_count,
+                    alerts_generated, status, message
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    finished_at = excluded.finished_at,
+                    duration_sec = excluded.duration_sec,
+                    rows_processed = excluded.rows_processed,
+                    alert_provinces_count = excluded.alert_provinces_count,
+                    alerts_generated = excluded.alerts_generated,
+                    status = excluded.status,
+                    message = excluded.message
+                """,
+                (
+                    run_id.strip(),
+                    started_at,
+                    finished_at,
+                    round(float(duration_sec), 3),
+                    mode.strip(),
+                    target_month.strip(),
+                    int(rows_processed),
+                    int(alert_provinces_count),
+                    int(alerts_generated),
+                    status.strip(),
+                    message.strip()[:800],
+                ),
+            )
+
+    def get_pipeline_runs(
+        self,
+        limit: int = 50,
+        actor_username: str | None = None,
+    ) -> pd.DataFrame:
+        cols = [
+            "run_id",
+            "started_at",
+            "finished_at",
+            "duration_sec",
+            "mode",
+            "target_month",
+            "rows_processed",
+            "alert_provinces_count",
+            "alerts_generated",
+            "status",
+            "message",
+        ]
+        with self._connect() as conn:
+            if actor_username is not None:
+                ok, _, _ = self._verify_actor_permission(conn, actor_username, "view_system_admin")
+                if not ok:
+                    return pd.DataFrame(columns=cols)
+            return pd.read_sql_query(
+                f"SELECT {', '.join(cols)} FROM pipeline_runs ORDER BY started_at DESC LIMIT ?",
+                conn,
+                params=[int(limit)],
+            )
+
+    def record_alert_dispatch(
+        self,
+        run_id: str,
+        subscription_id: int | None,
+        farmer_name: str,
+        province: str,
+        farming_type: str,
+        contact_channel: str,
+        target_month: str,
+        pred_spei_3m: float | None,
+        wmo_level: str,
+        message_content: str,
+        status: str,
+    ) -> tuple[bool, int | None]:
+        """Ghi nhận bản tin cảnh báo cá nhân hóa (lũy đẳng theo target_month + subscription_id + status)."""
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if subscription_id is not None:
+                existing = conn.execute(
+                    """
+                    SELECT id FROM alert_dispatches
+                    WHERE target_month = ? AND subscription_id = ? AND status = ?
+                    LIMIT 1
+                    """,
+                    (target_month.strip(), int(subscription_id), status.strip()),
+                ).fetchone()
+                if existing is not None:
+                    conn.execute(
+                        """
+                        UPDATE alert_dispatches
+                        SET run_id = ?, pred_spei_3m = ?, wmo_level = ?,
+                            message_content = ?, created_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            run_id.strip(),
+                            None if pred_spei_3m is None else float(pred_spei_3m),
+                            wmo_level.strip(),
+                            message_content,
+                            now_str,
+                            int(existing["id"]),
+                        ),
+                    )
+                    conn.commit()
+                    return False, int(existing["id"])
+
+            cur = conn.execute(
+                """
+                INSERT INTO alert_dispatches (
+                    run_id, subscription_id, farmer_name, province, farming_type,
+                    contact_channel, target_month, pred_spei_3m, wmo_level,
+                    message_content, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id.strip(),
+                    None if subscription_id is None else int(subscription_id),
+                    farmer_name.strip(),
+                    province.strip(),
+                    farming_type.strip(),
+                    contact_channel.strip(),
+                    target_month.strip(),
+                    None if pred_spei_3m is None else float(pred_spei_3m),
+                    wmo_level.strip(),
+                    message_content,
+                    status.strip(),
+                    now_str,
+                ),
+            )
+            new_id = int(cur.lastrowid)
+            conn.commit()
+            return True, new_id
+        except sqlite3.Error:
+            conn.rollback()
+            return False, None
+        finally:
+            conn.close()
+
+    def get_alert_dispatches(
+        self,
+        limit: int = 100,
+        province: str | None = None,
+        status: str | None = None,
+        run_id: str | None = None,
+        actor_username: str | None = None,
+    ) -> pd.DataFrame:
+        cols = [
+            "id",
+            "run_id",
+            "subscription_id",
+            "farmer_name",
+            "province",
+            "farming_type",
+            "contact_channel",
+            "target_month",
+            "pred_spei_3m",
+            "wmo_level",
+            "message_content",
+            "status",
+            "created_at",
+        ]
+        with self._connect() as conn:
+            if actor_username is not None:
+                ok, _, _ = self._verify_actor_permission(conn, actor_username, "view_system_admin")
+                if not ok:
+                    return pd.DataFrame(columns=cols)
+            query = f"SELECT {', '.join(cols)} FROM alert_dispatches WHERE 1=1"
+            params: list[Any] = []
+            if province and province != "Tất cả":
+                query += " AND province = ?"
+                params.append(province.strip())
+            if status and status != "Tất cả":
+                query += " AND status = ?"
+                params.append(status.strip())
+            if run_id:
+                query += " AND run_id = ?"
+                params.append(run_id.strip())
+            query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+            params.append(int(limit))
+            return pd.read_sql_query(query, conn, params=params)
+
+    def get_mlops_summary(self, actor_username: str | None = None) -> dict[str, Any]:
+        """Tổng hợp nhanh trạng thái vận hành MLOps cho Trang 4 Quản trị."""
+        with self._connect() as conn:
+            if actor_username is not None:
+                ok, _, _ = self._verify_actor_permission(conn, actor_username, "view_system_admin")
+                if not ok:
+                    return {
+                        "total_runs": 0,
+                        "total_dispatches": 0,
+                        "last_run": None,
+                    }
+            total_runs = int(conn.execute("SELECT COUNT(*) FROM pipeline_runs").fetchone()[0])
+            total_dispatches = int(conn.execute("SELECT COUNT(*) FROM alert_dispatches").fetchone()[0])
+            last_row = conn.execute(
+                "SELECT * FROM pipeline_runs ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
+        return {
+            "total_runs": total_runs,
+            "total_dispatches": total_dispatches,
+            "last_run": dict(last_row) if last_row is not None else None,
+        }
+
     def get_system_summary(self) -> dict[str, int]:
         """Thống kê nhanh số lượng bản ghi các bảng chính."""
         with self._connect() as conn:
@@ -1454,6 +1711,8 @@ class DatabaseManager:
             preds_cnt = conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
             audit_cnt = conn.execute("SELECT COUNT(*) FROM admin_audit_logs").fetchone()[0]
             fsub_cnt = conn.execute("SELECT COUNT(*) FROM farmer_subscriptions").fetchone()[0]
+            pruns_cnt = conn.execute("SELECT COUNT(*) FROM pipeline_runs").fetchone()[0]
+            adisp_cnt = conn.execute("SELECT COUNT(*) FROM alert_dispatches").fetchone()[0]
         return {
             "users_count": int(users_cnt),
             "forecast_logs_count": int(logs_cnt),
@@ -1461,6 +1720,8 @@ class DatabaseManager:
             "predictions_count": int(preds_cnt),
             "audit_logs_count": int(audit_cnt),
             "farmer_subscriptions_count": int(fsub_cnt),
+            "pipeline_runs_count": int(pruns_cnt),
+            "alert_dispatches_count": int(adisp_cnt),
         }
 
     # ------------------------------------------------------------------

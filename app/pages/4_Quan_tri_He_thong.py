@@ -28,6 +28,7 @@ if (
     not hasattr(_db_mod, "is_demo_mode")
     or not hasattr(_db_mod, "check_database_health")
     or not hasattr(_db_mod, "get_farmer_subscriptions")
+    or not hasattr(_db_mod, "get_pipeline_runs")
 ):
     _db_mod = importlib.reload(_db_mod)
 if not hasattr(_health_mod, "run_full_health_check"):
@@ -50,7 +51,35 @@ STATUS_BADGE_STYLES: dict[str, dict[str, str]] = {
     "Warning": {"bg": "#fef9c3", "color": "#a16207", "border": "#fde047", "label": "Warning"},
     "Missing": {"bg": "#fee2e2", "color": "#b91c1c", "border": "#fca5a5", "label": "Missing"},
     "Error": {"bg": "#ffe4e6", "color": "#9f1239", "border": "#fda4af", "label": "Error"},
+    "SUCCESS": {"bg": "#dcfce7", "color": "#166534", "border": "#86efac", "label": "SUCCESS"},
+    "SIMULATED": {"bg": "#e0f2fe", "color": "#0369a1", "border": "#bae6fd", "label": "SIMULATED"},
+    "SKIPPED_NO_NEW_DATA": {"bg": "#fef9c3", "color": "#a16207", "border": "#fde047", "label": "SKIPPED_NO_NEW_DATA"},
+    "FAILED": {"bg": "#fee2e2", "color": "#b91c1c", "border": "#fca5a5", "label": "FAILED"},
 }
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _get_latest_gold_month_label(gold_path_str: str) -> str:
+    p = Path(gold_path_str)
+    if not p.is_file():
+        return "Chưa có dữ liệu"
+    try:
+        df_dates = pd.read_parquet(p, columns=["valid_time"])
+        max_ts = pd.to_datetime(df_dates["valid_time"]).max()
+        return max_ts.strftime("%m/%Y")
+    except Exception:
+        return "Lỗi đọc"
+
+
+def _next_scheduled_run_label() -> str:
+    now = datetime.now()
+    if now.day < 7:
+        nxt = datetime(now.year, now.month, 7, 2, 0)
+    else:
+        nxt_month = 1 if now.month == 12 else now.month + 1
+        nxt_year = now.year + 1 if now.month == 12 else now.year
+        nxt = datetime(nxt_year, nxt_month, 7, 2, 0)
+    return nxt.strftime("%d/%m/%Y · 02:00 UTC")
 
 
 def _status_badge_html(status: str) -> str:
@@ -206,9 +235,10 @@ if not is_verified_admin:
 if "p4_health_nonce" not in st.session_state:
     st.session_state["p4_health_nonce"] = 0
 
-tab_health, tab_users, tab_farmers, tab_logs, tab_sysinfo = st.tabs(
+tab_health, tab_mlops, tab_users, tab_farmers, tab_logs, tab_sysinfo = st.tabs(
     [
         ":material/monitor_heart: Giám sát Hệ thống & Artifact",
+        ":material/autorenew: Vận hành Tự động (MLOps)",
         ":material/manage_accounts: Quản lý Người dùng & RBAC",
         ":material/agriculture: Đăng ký Cảnh báo Nông dân",
         ":material/history: Nhật ký Dự báo & Kiểm toán",
@@ -436,7 +466,220 @@ with tab_health:
 
 
 # ------------------------------------------------------------------------------
-# TAB 2: USER MANAGEMENT & RBAC
+# TAB 2: TRUNG TÂM VẬN HÀNH TỰ ĐỘNG (MLOPS & ALERT PIPELINE)
+# ------------------------------------------------------------------------------
+with tab_mlops:
+    mlops_sum = db.get_mlops_summary(actor_username=current_username)
+    last_run = mlops_sum.get("last_run")
+    latest_gold_lbl = _get_latest_gold_month_label(
+        str(PROJECT_ROOT / "data" / "gold" / "gold_drought_features_basin_aware.parquet")
+    )
+    next_sched_lbl = _next_scheduled_run_label()
+
+    st.subheader("Trung tâm Vận hành Tự động (MLOps & Alert Pipeline)")
+    m1, m2, m3, m4 = st.columns(4)
+    with m1:
+        render_kpi_card(
+            label="Mốc dữ liệu Gold mới nhất",
+            value=latest_gold_lbl,
+            delta="ERA5-Land · 326 ô lưới",
+            help_text="gold_drought_features_basin_aware",
+            accent_color=PALETTE["primary"],
+        )
+    with m2:
+        lr_status = str(last_run["status"]) if last_run else "Chưa chạy"
+        lr_time = str(last_run["finished_at"]) if last_run else "—"
+        render_kpi_card(
+            label="Lần chạy gần nhất",
+            value=lr_status,
+            delta=lr_time,
+            help_text=f"Tổng {mlops_sum['total_runs']} phiên vận hành",
+            accent_color="#16a34a" if lr_status in ("SUCCESS", "SIMULATED") else ("#dc2626" if lr_status == "FAILED" else PALETTE["teal"]),
+        )
+    with m3:
+        render_kpi_card(
+            label="Lịch chạy tự động tiếp theo",
+            value="Ngày 07 hằng tháng",
+            delta=next_sched_lbl,
+            help_text="GitHub Actions · cron 0 2 7 * *",
+            accent_color=PALETTE["teal"],
+        )
+    with m4:
+        render_kpi_card(
+            label="Bản tin cảnh báo đã sinh",
+            value=str(mlops_sum["total_dispatches"]),
+            delta="Bảng alert_dispatches",
+            help_text="Đối chiếu farmer_subscriptions",
+            accent_color="#0284c7",
+        )
+
+    st.markdown("<div style='margin-top:0.85rem;'></div>", unsafe_allow_html=True)
+
+    # Nút điều khiển tương tác kích hoạt chu kỳ Simulate (1 tháng & Catch-up tới hiện tại) + tự động xóa cache
+    with st.container(border=True):
+        st.markdown("**Kích hoạt Chu kỳ Cập nhật, Suy luận & Phát Cảnh báo (Chế độ Simulate)**")
+        st.caption(
+            "Chạy đầy đủ 5 bước MLOps (sinh dữ liệu mô phỏng → Data Quality Gate → đồng bộ nguyên tử Gold → "
+            "Batch Inference Champion v2 → sinh hàng đợi cảnh báo nông hộ → tự động xóa cache để cập nhật toàn web)."
+        )
+        mc_b1, mc_b2 = st.columns(2, gap="medium")
+        with mc_b1:
+            trigger_sim = st.button(
+                "Chạy thử Chu kỳ Cập nhật & Dự báo Mới (Simulate)",
+                key="p4_run_mlops_simulate_btn",
+                type="primary",
+                icon=":material/play_circle:",
+                width="stretch",
+            )
+        with mc_b2:
+            trigger_catchup = st.button(
+                "Cập nhật đuổi tới tháng hiện tại (Catch-up Simulate)",
+                key="p4_run_mlops_catchup_btn",
+                icon=":material/fast_forward:",
+                width="stretch",
+            )
+
+        if "p4_mlops_flash" in st.session_state:
+            fl_lvl, fl_msg = st.session_state.pop("p4_mlops_flash")
+            if fl_lvl == "success":
+                st.success(fl_msg, icon=":material/check_circle:")
+            else:
+                st.error(fl_msg, icon=":material/error:")
+
+        if trigger_sim or trigger_catchup:
+            is_catchup = bool(trigger_catchup)
+            progress = st.progress(
+                10,
+                text=(
+                    "Bước 1/5: Đang nối chuỗi dữ liệu đuổi tới tháng hiện tại..."
+                    if is_catchup
+                    else "Bước 1/5: Đang nạp dữ liệu Gold và khởi tạo tháng mô phỏng kế tiếp..."
+                ),
+            )
+            try:
+                import importlib.util
+
+                script_path = PROJECT_ROOT / "scripts" / "03_monthly_auto_update.py"
+                spec = importlib.util.spec_from_file_location("mlops_monthly_update", script_path)
+                mod = importlib.util.module_from_spec(spec)
+                assert spec and spec.loader
+                spec.loader.exec_module(mod)
+
+                progress.progress(45, text="Bước 2–3/5: Đang kiểm định Data Quality Gate, đồng bộ Gold & suy luận Champion v2...")
+                run_res = mod.run_monthly_pipeline(
+                    mode="simulate",
+                    dry_run=False,
+                    catch_up=is_catchup,
+                    db_path=db.db_path,
+                )
+                progress.progress(100, text="Hoàn tất 5/5 bước vận hành MLOps! Đang làm mới bộ nhớ đệm...")
+                if run_res.get("exit_code") == 0:
+                    st.cache_data.clear()
+                    for stale_k in ("p1_year", "p1_month", "home_period_select"):
+                        st.session_state.pop(stale_k, None)
+                    st.session_state["p4_mlops_flash"] = (
+                        "success",
+                        f"**{run_res['status']}** (`{run_res['run_id']}` · {run_res['duration_sec']:.2f}s): {run_res['message']}",
+                    )
+                    st.rerun()
+                else:
+                    st.error(f"Pipeline lỗi: {run_res.get('message')}", icon=":material/error:")
+            except Exception as exc:
+                progress.empty()
+                st.error(f"Không thể chạy pipeline mô phỏng: {exc}", icon=":material/error:")
+
+    # Bảng 1: Lịch sử Vận hành Pipeline (`pipeline_runs`)
+    with st.container(border=True):
+        st.markdown("**1. Lịch sử Vận hành Pipeline (`pipeline_runs`)**")
+        runs_df = db.get_pipeline_runs(limit=50, actor_username=current_username)
+        if runs_df.empty:
+            st.info("Chưa có phiên vận hành pipeline nào được ghi nhận. Hãy nhấn nút chạy thử Simulate ở trên.")
+        else:
+            # Thanh badge tóm tắt số lần theo từng trạng thái
+            st_counts = runs_df["status"].value_counts().to_dict()
+            badges_html = " &nbsp; ".join(
+                f"{_status_badge_html(st_k)} <span style='font-size:13px; color:#334155;'><b>{cnt}</b></span>"
+                for st_k, cnt in st_counts.items()
+            )
+            st.markdown(f"<div style='margin-bottom:0.55rem;'>{badges_html}</div>", unsafe_allow_html=True)
+            st.dataframe(
+                runs_df.rename(
+                    columns={
+                        "run_id": "Run ID",
+                        "started_at": "Bắt đầu",
+                        "finished_at": "Kết thúc",
+                        "duration_sec": "Thời lượng (s)",
+                        "mode": "Chế độ",
+                        "target_month": "Tháng dự báo",
+                        "rows_processed": "Số ô lưới",
+                        "alert_provinces_count": "Tỉnh cảnh báo",
+                        "alerts_generated": "Bản tin sinh",
+                        "status": "Trạng thái",
+                        "message": "Tóm tắt",
+                    }
+                ),
+                width="stretch",
+                hide_index=True,
+                alt="Bảng lịch sử vận hành tự động pipeline MLOps",
+            )
+
+    # Bảng 2: Nhật ký Bản tin Cảnh báo Nông dân (`alert_dispatches`) + Xem trước nội dung Zalo OA
+    with st.container(border=True):
+        st.markdown("**2. Nhật ký Bản tin Cảnh báo Nông dân (`alert_dispatches`)**")
+        dispatches_df = db.get_alert_dispatches(limit=100, actor_username=current_username)
+        if dispatches_df.empty:
+            st.info("Chưa có bản tin cảnh báo nông dân nào được phát sinh trong hàng đợi.")
+        else:
+            st.dataframe(
+                dispatches_df[
+                    [
+                        "id",
+                        "created_at",
+                        "target_month",
+                        "farmer_name",
+                        "province",
+                        "farming_type",
+                        "contact_channel",
+                        "pred_spei_3m",
+                        "wmo_level",
+                        "status",
+                    ]
+                ].rename(
+                    columns={
+                        "id": "ID",
+                        "created_at": "Thời gian",
+                        "target_month": "Tháng dự báo",
+                        "farmer_name": "Nông hộ",
+                        "province": "Tỉnh / TP",
+                        "farming_type": "Mô hình",
+                        "contact_channel": "Kênh",
+                        "pred_spei_3m": "SPEI-3m dự báo",
+                        "wmo_level": "Cấp WMO",
+                        "status": "Trạng thái",
+                    }
+                ),
+                width="stretch",
+                hide_index=True,
+                alt="Bảng nhật ký các bản tin cảnh báo nông dân đã sinh từ pipeline MLOps",
+            )
+
+            with st.expander("Xem trước nội dung tin nhắn Zalo OA / SMS đã sinh cho từng hộ", expanded=False):
+                disp_opts = {
+                    int(r["id"]): f"#{int(r['id'])} · {r['farmer_name']} ({r['province']} · {r['farming_type']}) — {r['target_month']} [{r['status']}]"
+                    for r in dispatches_df.to_dict(orient="records")
+                }
+                sel_disp_id = st.selectbox(
+                    "Chọn bản tin cần xem trước",
+                    options=list(disp_opts.keys()),
+                    format_func=lambda did: disp_opts[did],
+                    key="p4_preview_dispatch_id",
+                )
+                chosen_disp = dispatches_df[dispatches_df["id"] == sel_disp_id].iloc[0]
+                st.code(str(chosen_disp["message_content"]), language=None)
+
+
+# ------------------------------------------------------------------------------
+# TAB 3: USER MANAGEMENT & RBAC
 # ------------------------------------------------------------------------------
 with tab_users:
     all_users_df = db.list_users(actor_username=current_username, sort_desc=True)

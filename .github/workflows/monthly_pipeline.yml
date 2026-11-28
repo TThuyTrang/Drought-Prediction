@@ -1,0 +1,102 @@
+name: Monthly Automated Drought Forecast & Alert Pipeline
+
+on:
+  schedule:
+    # 02:00 UTC ngày 7 hằng tháng — khớp lịch chốt số liệu ERA5-Land monthly & NOAA ONI tháng trước
+    - cron: '0 2 7 * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Chế độ chạy pipeline (live: CDS API + NOAA ONI | simulate: mô phỏng kiểm thử)'
+        required: true
+        default: 'live'
+        type: choice
+        options:
+          - live
+          - simulate
+      target_month:
+        description: 'Tháng mục tiêu tùy chọn (YYYY-MM, để trống sẽ tự động chọn tháng kế tiếp)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Chạy thử không ghi đè dữ liệu Gold / Forecast'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  monthly-update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & uv (with cache)
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Configure Copernicus CDS API credentials
+        env:
+          CDSAPI_URL: ${{ secrets.CDSAPI_URL }}
+          CDSAPI_KEY: ${{ secrets.CDSAPI_KEY }}
+        run: |
+          if [ -n "$CDSAPI_KEY" ]; then
+            cat <<EOF > ~/.cdsapirc
+          url: ${CDSAPI_URL:-https://cds.climate.copernicus.eu/api}
+          key: ${CDSAPI_KEY}
+          EOF
+            chmod 600 ~/.cdsapirc
+            echo "[INFO] Configured ~/.cdsapirc from GitHub Secrets."
+          else
+            echo "[WARN] CDSAPI_KEY secret not set; live mode will safely exit with SKIPPED_NO_NEW_DATA."
+          fi
+
+      - name: Run Monthly Automated Update, Forecast & Alert Pipeline
+        env:
+          PYTHONPATH: ".:src"
+        run: |
+          MODE="${{ inputs.mode || 'live' }}"
+          ARGS="--mode ${MODE}"
+          if [ -n "${{ inputs.target_month }}" ]; then
+            ARGS="${ARGS} --target-month ${{ inputs.target_month }}"
+          fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="${ARGS} --dry-run"
+          fi
+          echo "[INFO] Executing: uv run python scripts/03_monthly_auto_update.py ${ARGS}"
+          uv run python scripts/03_monthly_auto_update.py ${ARGS}
+
+      - name: Commit & push updated forecast artifacts (selective)
+        if: inputs.dry_run != true
+        run: |
+          git config user.name "DroughtLens MLOps Bot"
+          git config user.email "mlops-bot@droughtlens.local"
+
+          # Chỉ git add có chọn lọc các file dữ liệu / dự báo chính thức
+          for path in \
+            data/gold/gold_drought_features_basin_aware.parquet \
+            data/gold/drought_forecasting/latest_automated_forecast.parquet \
+            data/gold/drought_forecasting/latest_automated_forecast.csv \
+            data/drought_app.db; do
+            if [ -f "$path" ]; then
+              git add "$path"
+            fi
+          done
+
+          if git diff --cached --quiet; then
+            echo "[INFO] No new data changes to commit."
+          else
+            git commit -m "chore(mlops): automated monthly forecast & alert update ($(date -u +%Y-%m-%d))"
+            git push
+          fi
