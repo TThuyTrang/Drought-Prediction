@@ -5,14 +5,32 @@ from __future__ import annotations
 import html
 import importlib
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import streamlit as st
 
 from app.components import ui_cards as _ui_mod
 from app.config import DEMO_MODE
 from drought_prediction.analytics import recommendations as _rec_mod
 from drought_prediction.database import db_manager as _db_mod
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+GOLD_PARQUET_PATH = PROJECT_ROOT / "data" / "gold" / "gold_drought_features_basin_aware.parquet"
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _get_latest_gold_badge_str(parquet_path_str: str) -> str:
+    p = Path(parquet_path_str)
+    if not p.is_file():
+        return "N/A"
+    try:
+        ts_col = pd.read_parquet(p, columns=["valid_time"])["valid_time"]
+        max_ts = pd.to_datetime(ts_col).max()
+        return max_ts.strftime("%m/%Y")
+    except Exception:
+        return "12/2025"
 
 if not hasattr(_ui_mod, "render_brand_logo"):
     _ui_mod = importlib.reload(_ui_mod)
@@ -71,6 +89,7 @@ def render_top_nav(db: DatabaseManager, current_page_title: str) -> None:
     st.session_state["global_top_province"] = st.session_state["selected_province"]
 
     today_str = datetime.now().strftime("%d/%m/%Y")
+    latest_gold_str = _get_latest_gold_badge_str(str(GOLD_PARQUET_PATH))
 
     # ------------------------------------------------------------------
     # 1. THANH TRÊN TÔNG XANH SÂU HIỆN ĐẠI + LOGO SVG KÍNH MỜ
@@ -88,7 +107,7 @@ def render_top_nav(db: DatabaseManager, current_page_title: str) -> None:
             </div>
             <div class="dl-topbar-meta">
                 <span class="dl-topbar-chip">📅 {today_str}</span>
-                <span class="dl-topbar-chip">📡 ERA5-Land · 12/2025</span>
+                <span class="dl-topbar-chip">📡 ERA5-Land · {html.escape(latest_gold_str)}</span>
                 <span class="dl-topbar-chip" style="background:{role_style['bg']}; color:{role_style['color']}; border-color:{role_style['border']};">
                     {html.escape(str(user.get('full_name', 'Khách')))} · {html.escape(role_label)}
                 </span>

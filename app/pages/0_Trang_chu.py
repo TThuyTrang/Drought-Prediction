@@ -33,7 +33,7 @@ from drought_prediction.database import db_manager as _db_mod
 
 if not hasattr(_rec_mod, "get_farmer_advisory") or "Trữ nước sinh hoạt" not in getattr(_rec_mod, "FARMING_TYPES", []):
     _rec_mod = importlib.reload(_rec_mod)
-if not hasattr(_home_mod, "get_all_13_provinces_grid_data"):
+if not hasattr(_home_mod, "get_all_13_provinces_grid_data") or not hasattr(_home_mod, "get_dynamic_bulletin_periods"):
     _home_mod = importlib.reload(_home_mod)
 if not hasattr(_cal_news_mod, "get_vietnam_calendar_info") or not hasattr(_cal_news_mod, "fetch_mekong_weather_news"):
     _cal_news_mod = importlib.reload(_cal_news_mod)
@@ -45,6 +45,7 @@ FARMING_TYPES = _rec_mod.FARMING_TYPES
 get_farmer_advisory = _rec_mod.get_farmer_advisory
 
 BULLETIN_PERIODS = _home_mod.BULLETIN_PERIODS
+get_dynamic_bulletin_periods = _home_mod.get_dynamic_bulletin_periods
 build_upstream_enso_narrative = _home_mod.build_upstream_enso_narrative
 get_all_13_provinces_grid_data = _home_mod.get_all_13_provinces_grid_data
 get_province_recent_trend = _home_mod.get_province_recent_trend
@@ -231,7 +232,10 @@ with p_bar_l:
         unsafe_allow_html=True,
     )
 with p_bar_r:
-    period_labels = [p["label"] for p in BULLETIN_PERIODS]
+    dynamic_periods = get_dynamic_bulletin_periods(prov_monthly)
+    period_labels = [p["label"] for p in dynamic_periods]
+    if st.session_state.get("home_period_select") not in period_labels:
+        st.session_state["home_period_select"] = period_labels[0]
     sel_period_label = st.selectbox(
         "Mốc dữ liệu hiển thị",
         options=period_labels,
@@ -245,7 +249,7 @@ with p_bar_r:
 # 2. HERO WEATHER & DROUGHT CARD (TRÁI: THỜI TIẾT & HẠN · PHẢI: XU HƯỚNG & ENSO)
 # ==============================================================================
 selected_province = st.session_state["selected_province"]
-period_meta = next(p for p in BULLETIN_PERIODS if p["label"] == sel_period_label)
+period_meta = next(p for p in dynamic_periods if p["label"] == sel_period_label)
 sel_year = int(period_meta["year"])
 sel_month = int(period_meta["month"])
 is_hist_event = bool(period_meta["is_historical_event"])

@@ -18,7 +18,7 @@ import streamlit as st
 
 from drought_prediction.database import db_manager as _db_mod
 
-if not hasattr(_db_mod, "is_demo_mode") or not hasattr(_db_mod, "register_farmer_subscription"):
+if not hasattr(_db_mod, "is_demo_mode") or not hasattr(_db_mod, "register_farmer_subscription") or not hasattr(_db_mod, "get_pipeline_runs"):
     _db_mod = importlib.reload(_db_mod)
 
 from app.components.sidebar import render_sidebar
@@ -49,6 +49,7 @@ def main() -> None:
         not hasattr(db, "verify_user_permission")
         or not hasattr(db, "demo_switch_to_user")
         or not hasattr(db, "register_farmer_subscription")
+        or not hasattr(db, "get_pipeline_runs")
     ):
         get_db_manager.clear()
         db = get_db_manager()

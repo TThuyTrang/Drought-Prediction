@@ -375,20 +375,29 @@ def _extract_clicked_province(map_event: Any, valid_provinces: set[str]) -> tupl
 # ==============================================================================
 # 0. TIÊU ĐỀ TRANG & NẠP DỮ LIỆU CACHE
 # ==============================================================================
-render_page_header(
-    title="Tổng quan & Bản đồ Giám sát Hạn hán ĐBSCL",
-    subtitle="Trung tâm điều hành GIS theo dõi chỉ số SPEI-3m, độ ẩm đất ERA5-Land, tín hiệu thượng nguồn Mê Kông và khuyến nghị ứng phó theo 13 tỉnh thành.",
-    badge_text="Giám sát GIS · 2000–2025 · 326 ô lưới",
-)
-
 grid_df, prov_monthly_df = load_monitoring_datasets(str(GOLD_PARQUET_PATH))
 geojson_data = load_simplified_mekong_geojson(str(GADM_JSON_PATH))
 
+latest_ts = pd.to_datetime(prov_monthly_df["valid_time"]).max()
+latest_y, latest_m = int(latest_ts.year), int(latest_ts.month)
+HISTORICAL_EVENTS = [
+    (f"Mới nhất ({latest_m:02d}/{latest_y})", latest_y, latest_m),
+    ("Hạn mùa khô 2024 (04/2024)", 2024, 4),
+    ("Hạn mặn kỷ lục 2020 (03/2020)", 2020, 3),
+    ("Hạn lịch sử 2016 (03/2016)", 2016, 3),
+]
+
+render_page_header(
+    title="Tổng quan & Bản đồ Giám sát Hạn hán ĐBSCL",
+    subtitle="Trung tâm điều hành GIS theo dõi chỉ số SPEI-3m, độ ẩm đất ERA5-Land, tín hiệu thượng nguồn Mê Kông và khuyến nghị ứng phó theo 13 tỉnh thành.",
+    badge_text=f"Giám sát GIS · 2000–{latest_y} · 326 ô lưới",
+)
+
 available_years = sorted(prov_monthly_df["year"].unique().tolist(), reverse=True)
 if "p1_year" not in st.session_state or st.session_state["p1_year"] not in available_years:
-    st.session_state["p1_year"] = 2025
+    st.session_state["p1_year"] = latest_y
 if "p1_month" not in st.session_state:
-    st.session_state["p1_month"] = 12
+    st.session_state["p1_month"] = latest_m
 
 # Đảm bảo tháng hợp lệ với năm đang chọn (năm 2000 bắt đầu từ tháng 6)
 months_for_year = sorted(

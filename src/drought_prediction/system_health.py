@@ -189,8 +189,8 @@ def inspect_parquet_metadata(
             warnings.append(f"Metadata Parquet ({meta.num_rows}) khác số dòng thực đọc ({rows}).")
 
         if reference:
-            if "rows" in reference and rows != reference["rows"]:
-                warnings.append(f"Số dòng thực tế ({rows:,}) khác tham chiếu ({reference['rows']:,}).")
+            if "rows" in reference and rows < reference["rows"]:
+                warnings.append(f"Số dòng thực tế ({rows:,}) nhỏ hơn ngưỡng tối thiểu ({reference['rows']:,}).")
             if "cols" in reference and cols != reference["cols"]:
                 warnings.append(f"Số cột thực tế ({cols}) khác tham chiếu ({reference['cols']}).")
             if "nulls" in reference and null_count != reference["nulls"]:
@@ -369,14 +369,18 @@ def run_full_health_check(
         reference=GOLD_REFERENCE,
     )
 
-    silver_list = [
-        inspect_parquet_metadata(
+    silver_list = []
+    for item in SILVER_DATASETS:
+        s_info = inspect_parquet_metadata(
             parquet_path=root / item["rel_path"],
             dataset_name=item["name"],
             reference=None,
         )
-        for item in SILVER_DATASETS
-    ]
+        if s_info["status"] == "Missing":
+            s_info["status"] = "Warning"
+            s_info["schema_status"] = "Lưu cục bộ (Gold-only Git)"
+            s_info["message"] = "Dữ liệu thô/trung gian được lưu cục bộ, chỉ đồng bộ tầng Gold trên Git."
+        silver_list.append(s_info)
 
     model_list = check_model_artifacts(project_root=root)
     db_info = check_database_health(db=db, db_path=root / "data" / "drought_app.db")

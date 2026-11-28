@@ -8,8 +8,9 @@ MEKONG_DELTA_GADM_NAMES = set(PROVINCE_DISPLAY_MAP.keys())
 
 def load_mekong_delta_boundaries(
     gadm_path: str = "data/raw/gadm41_VNM.json",
-    fallback_geojson: str = "data/silver/boundaries/mekong_delta_boundary.geojson",
+    fallback_geojson: str = "data/silver/boundaries/mekong_delta_13_provinces.geojson",
 ) -> gpd.GeoDataFrame:
+    project_root = Path(__file__).resolve().parents[3]
     path = Path(gadm_path)
     if path.exists():
         gdf = gpd.read_file(path)
@@ -20,14 +21,21 @@ def load_mekong_delta_boundaries(
             dbscl["province"] = dbscl["NAME_1"].apply(format_province_name)
             return dbscl[["province_raw", "province", "geometry"]].reset_index(drop=True)
 
-    fb_path = Path(fallback_geojson)
-    if fb_path.exists():
-        gdf = gpd.read_file(fb_path)
-        gdf = gdf.set_crs("EPSG:4326") if gdf.crs is None else gdf.to_crs("EPSG:4326")
-        name_col = next((c for c in ["NAME_1", "province", "ten_tinh", "name"] if c in gdf.columns), None)
-        gdf["province_raw"] = gdf[name_col] if name_col else "ĐBSCL"
-        gdf["province"] = gdf["province_raw"].apply(format_province_name)
-        return gdf[["province_raw", "province", "geometry"]].reset_index(drop=True)
+    candidates = [
+        Path(fallback_geojson),
+        project_root / "data" / "silver" / "boundaries" / "mekong_delta_13_provinces.geojson",
+        project_root / "data" / "silver" / "boundaries" / "mekong_delta_boundary.geojson",
+    ]
+    for fb_path in candidates:
+        if fb_path.exists():
+            gdf = gpd.read_file(fb_path)
+            gdf = gdf.set_crs("EPSG:4326") if gdf.crs is None else gdf.to_crs("EPSG:4326")
+            if "province" in gdf.columns and "province_raw" in gdf.columns:
+                return gdf[["province_raw", "province", "geometry"]].reset_index(drop=True)
+            name_col = next((c for c in ["NAME_1", "province", "ten_tinh", "name"] if c in gdf.columns), None)
+            gdf["province_raw"] = gdf[name_col] if name_col else "ĐBSCL"
+            gdf["province"] = gdf["province_raw"].apply(format_province_name)
+            return gdf[["province_raw", "province", "geometry"]].reset_index(drop=True)
 
     return gpd.GeoDataFrame(columns=["province_raw", "province", "geometry"], crs="EPSG:4326")
 

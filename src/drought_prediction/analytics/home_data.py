@@ -46,6 +46,22 @@ BULLETIN_PERIODS: list[dict[str, Any]] = [
 ]
 
 
+def get_dynamic_bulletin_periods(prov_monthly: pd.DataFrame) -> list[dict[str, Any]]:
+    """Tạo danh sách kỳ bản tin với mục đầu tiên luôn tự động bắt theo tháng mới nhất trong Gold."""
+    if prov_monthly.empty or "valid_time" not in prov_monthly.columns:
+        return list(BULLETIN_PERIODS)
+    max_ts = pd.to_datetime(prov_monthly["valid_time"]).max()
+    latest_y, latest_m = int(max_ts.year), int(max_ts.month)
+    latest_entry = {
+        "label": f"Mới nhất — Tháng {latest_m:02d}/{latest_y} (ERA5-Land)",
+        "year": latest_y,
+        "month": latest_m,
+        "is_historical_event": False,
+        "data_type_label": "Dữ liệu mới nhất (ERA5-Land / MLOps)",
+    }
+    return [latest_entry] + [p for p in BULLETIN_PERIODS if p["is_historical_event"]]
+
+
 def _safe_float(val: Any) -> float | None:
     if val is None:
         return None
