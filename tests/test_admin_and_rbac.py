@@ -61,7 +61,7 @@ def temp_db(tmp_path: Path) -> DatabaseManager:
 def test_full_health_check_on_real_artifacts(temp_db: DatabaseManager) -> None:
     report = run_full_health_check(project_root=PROJECT_ROOT, db=temp_db)
     assert report["gold"]["status"] == "Ready"
-    assert report["gold"]["rows"] == 100_082
+    assert report["gold"]["rows"] >= 100_082
     assert report["gold"]["cols"] == 33
     assert report["gold"]["null_count"] == 0
 

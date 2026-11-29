@@ -2,7 +2,7 @@ import pytest
 import pandas as pd
 import os
 from src.drought_prediction.data_processing.ensemble_pipeline import load_and_preprocess_predictions, classify_drought
-from src.drought_prediction.database.db_manager import DroughtDBManager
+from drought_prediction.database.db_manager import DatabaseManager as DroughtDBManager
 
 def test_ensemble_logic():
     df = load_and_preprocess_predictions()
@@ -20,19 +20,21 @@ def test_drought_classification():
     assert classify_drought(0) == "Bình thường"
     assert classify_drought(1.5) == "Ẩm ướt"
 
-def test_database_operations():
-    db_path = "data/test_drought.db"
-    if os.path.exists(db_path): os.remove(db_path)
-    
+def test_database_operations(tmp_path):
+    db_path = tmp_path / "test_drought.db"
     manager = DroughtDBManager(db_path=db_path)
-    
-    # Test adding alert
-    manager.add_alert(2025, 1, "AnGiang", "Hạn vừa")
-    
-    with manager.get_connection() as conn:
-        df = pd.read_sql("SELECT * FROM drought_alerts", conn)
-    
+
+    # Test adding alert via current DatabaseManager API
+    ok, _ = manager.create_alert(
+        target_date="2025-01",
+        province="AnGiang",
+        avg_spei3=-1.25,
+        severity_level="Hạn vừa",
+        recommended_action="Áp dụng tưới tiết kiệm AWD.",
+    )
+    assert ok is True
+
+    df = manager.get_alerts()
     assert len(df) == 1
-    assert df.iloc[0]['province'] == "AnGiang"
-    
-    if os.path.exists(db_path): os.remove(db_path)
+    assert df.iloc[0]["province"] == "AnGiang"
+    assert df.iloc[0]["severity_level"] == "Hạn vừa"
