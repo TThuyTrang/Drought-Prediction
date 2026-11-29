@@ -3,20 +3,73 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import pickle
 import shutil
 import sqlite3
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
 import pytest
+import torch
+from xgboost import XGBRegressor
+from xgboost.core import XGBoostError
 
 from drought_prediction.database.db_manager import DatabaseManager
+from drought_prediction.models.future_forecaster import (
+    BASIN_V2_FEATURES,
+    BasinLSTMv2Forecaster,
+    _load_basin_v2_models_impl,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROD_DB_PATH = PROJECT_ROOT / "data" / "drought_app.db"
 GOLD_PARQUET_PATH = PROJECT_ROOT / "data" / "gold" / "gold_drought_features_basin_aware.parquet"
 MODELS_DIR = PROJECT_ROOT / "models" / "basin_aware_v2"
+
+
+def test_bundled_xgboost_matches_saved_predictions() -> None:
+    bundle = _load_basin_v2_models_impl(str(MODELS_DIR))
+    reference = pd.read_csv(
+        PROJECT_ROOT / "reports" / "basin_aware_v2" / "test_predictions_basin_aware_v2_2022_2025.csv",
+        parse_dates=["input_time"],
+        float_precision="round_trip",
+    ).iloc[:100]
+    gold = pd.read_parquet(GOLD_PARQUET_PATH).rename(columns={"valid_time": "input_time"})
+    gold["input_time"] = pd.to_datetime(gold["input_time"])
+    data = reference[["input_time", "latitude", "longitude", "pred_xgb"]].merge(
+        gold, on=["input_time", "latitude", "longitude"], validate="one_to_one"
+    )
+    assert len(data) == len(reference)
+    prediction = data["spei_3m"].to_numpy() + bundle["xgb"].predict(data[BASIN_V2_FEATURES])
+    np.testing.assert_allclose(prediction, data["pred_xgb"], rtol=0, atol=1e-6)
+
+
+def test_xgboost_legacy_pickle_and_portable_precedence(tmp_path: Path) -> None:
+    features = np.arange(16, dtype=np.float32).reshape(8, 2)
+    legacy = XGBRegressor(n_estimators=2).fit(features, np.arange(8))
+    with (tmp_path / "xgboost_basin_v2.pkl").open("wb") as f:
+        pickle.dump(legacy, f)
+    for name in ("random_forest_basin_v2.joblib", "lstm_x_scaler_v2.pkl", "lstm_y_scaler_v2.pkl"):
+        joblib.dump(None, tmp_path / name)
+    torch.save({"state_dict": BasinLSTMv2Forecaster().state_dict()}, tmp_path / "lstm_basin_v2.pt")
+    (tmp_path / "ensemble_weights_basin_v2.json").write_text(
+        json.dumps({"weights": {}}), encoding="utf-8"
+    )
+
+    loaded = _load_basin_v2_models_impl(str(tmp_path))["xgb"]
+    np.testing.assert_allclose(loaded.predict(features), legacy.predict(features))
+
+    portable = XGBRegressor(n_estimators=2).fit(features, np.arange(8) * 2)
+    portable.save_model(tmp_path / "xgboost_basin_v2.ubj")
+    loaded = _load_basin_v2_models_impl(str(tmp_path))["xgb"]
+    np.testing.assert_allclose(loaded.predict(features), portable.predict(features))
+
+    (tmp_path / "xgboost_basin_v2.ubj").write_bytes(b"corrupted")
+    with pytest.raises(XGBoostError):
+        _load_basin_v2_models_impl(str(tmp_path))
 
 
 def _load_script_module(rel_path: str, module_name: str):
@@ -161,7 +214,7 @@ def test_champion_challenger_promotion_gate_and_archival(tmp_path: Path) -> None
     archived_dir = mod.archive_champion_models(MODELS_DIR, archive_root)
     assert archived_dir.is_dir()
     archived_names = {p.name for p in archived_dir.iterdir()}
-    assert "xgboost_basin_v2.pkl" in archived_names
+    assert "xgboost_basin_v2.ubj" in archived_names
     assert "random_forest_basin_v2.joblib" in archived_names
     assert "lstm_basin_v2.pt" in archived_names
     assert "ensemble_weights_basin_v2.json" in archived_names

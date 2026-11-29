@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
+from xgboost import XGBRegressor
+from xgboost.core import XGBoostError
 
 from drought_prediction.analytics.recommendations import COASTAL_PROVINCES
 
@@ -125,7 +127,10 @@ def _is_streamlit_running() -> bool:
 def _load_basin_v2_models_impl(models_dir_str: str) -> dict[str, Any]:
     """Nạp toàn bộ 6 tệp trọng số, scaler và cấu hình Ensemble Basin-Aware v2."""
     mdir = Path(models_dir_str)
-    xgb_path = mdir / "xgboost_basin_v2.pkl"
+    xgb_path = mdir / "xgboost_basin_v2.ubj"
+    legacy_xgb_path = mdir / "xgboost_basin_v2.pkl"
+    if not xgb_path.is_file() and legacy_xgb_path.is_file():
+        xgb_path = legacy_xgb_path
     rf_path = mdir / "random_forest_basin_v2.joblib"
     lstm_path = mdir / "lstm_basin_v2.pt"
     sx_path = mdir / "lstm_x_scaler_v2.pkl"
@@ -136,8 +141,19 @@ def _load_basin_v2_models_impl(models_dir_str: str) -> dict[str, Any]:
         if not p.is_file():
             raise FileNotFoundError(f"Không tìm thấy tệp mô hình Basin-Aware v2: {p}")
 
-    with xgb_path.open("rb") as f:
-        xgb_model = pickle.load(f)
+    if xgb_path.suffix == ".pkl":
+        try:
+            with xgb_path.open("rb") as f:
+                xgb_model = pickle.load(f)
+        except XGBoostError as exc:
+            raise RuntimeError(
+                f"Không thể nạp snapshot XGBoost cũ {xgb_path}. "
+                "Hãy khôi phục mô hình bằng phiên bản XGBoost đã dùng khi lưu "
+                "và xuất lại bằng save_model sang xgboost_basin_v2.ubj."
+            ) from exc
+    else:
+        xgb_model = XGBRegressor()
+        xgb_model.load_model(xgb_path)
 
     rf_model = joblib.load(rf_path)
     x_scaler = joblib.load(sx_path)

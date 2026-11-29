@@ -23,7 +23,6 @@ import argparse
 import json
 import logging
 import os
-import pickle
 import shutil
 import sys
 import time
@@ -339,10 +338,9 @@ def run_retraining_pipeline(
         mdir = Path(models_dir)
         mdir.mkdir(parents=True, exist_ok=True)
         # Ghi nguyên tử từng artifact
-        tmp_xgb = mdir / "xgboost_basin_v2.pkl.tmp"
-        with tmp_xgb.open("wb") as f:
-            pickle.dump(xgb_model, f)
-        os.replace(tmp_xgb, mdir / "xgboost_basin_v2.pkl")
+        tmp_xgb = mdir / "xgboost_basin_v2.tmp.ubj"
+        xgb_model.save_model(tmp_xgb)
+        os.replace(tmp_xgb, mdir / "xgboost_basin_v2.ubj")
 
         tmp_rf = mdir / "random_forest_basin_v2.joblib.tmp"
         joblib.dump(rf_model, tmp_rf, compress=3)

@@ -39,8 +39,8 @@ MODEL_ARTIFACTS_SPEC: list[dict[str, Any]] = [
     {
         "name": "XGBoost v2",
         "group": "Machine Learning Models",
-        "rel_path": Path("models/basin_aware_v2/xgboost_basin_v2.pkl"),
-        "kind": "pickle",
+        "rel_path": Path("models/basin_aware_v2/xgboost_basin_v2.ubj"),
+        "kind": "xgboost",
     },
     {
         "name": "Random Forest v2",
@@ -222,13 +222,16 @@ def inspect_parquet_metadata(
 def _inspect_single_model_artifact(project_root: Path, spec: dict[str, Any]) -> dict[str, Any]:
     """Kiểm tra an toàn một artifact mô hình (không deserialize pickle/torch không cần thiết)."""
     path = project_root / spec["rel_path"]
-    base = check_file_health(path)
     kind = spec["kind"]
+    if kind == "xgboost" and not path.is_file() and path.with_suffix(".pkl").is_file():
+        path = path.with_suffix(".pkl")
+        kind = "pickle"
+    base = check_file_health(path)
     item: dict[str, Any] = {
         "name": spec["name"],
         "group": spec["group"],
         "file_name": path.name,
-        "path": str(spec["rel_path"]),
+        "path": str(path.relative_to(project_root)),
         "kind": kind,
         "status": base["status"],
         "size_bytes": base["size_bytes"],
@@ -270,6 +273,15 @@ def _inspect_single_model_artifact(project_root: Path, spec: dict[str, Any]) -> 
 
         with path.open("rb") as fh:
             header = fh.read(16)
+
+        if kind == "xgboost":
+            if header.startswith(b"{L"):
+                item["status"] = "Ready"
+                item["format_check"] = "Định dạng XGBoost UBJSON (kiểm tra header an toàn)."
+            else:
+                item["status"] = "Warning"
+                item["format_check"] = "Header không khớp định dạng XGBoost UBJSON."
+            return item
 
         if kind == "pytorch":
             # PyTorch >=1.6 lưu state_dict dưới dạng ZIP archive (magic bytes PK\x03\x04) hoặc pickle protocol
