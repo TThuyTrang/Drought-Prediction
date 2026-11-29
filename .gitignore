@@ -22,12 +22,10 @@ data/silver/*
 data/drought_app.db
 data/drought_app.db-*
 
-# Ẩn các notebook & script tiền xử lý dữ liệu thô/trung gian khỏi GitHub (vẫn giữ trên máy)
+# Ẩn các notebook tiền xử lý dữ liệu thô/trung gian khỏi GitHub (vẫn giữ trên máy)
 notebooks/01_bronze_ingestion.ipynb
 notebooks/02_silver_transformation.ipynb
 notebooks/03_gold_feature_engineering.ipynb
-scripts/01_ingest_upstream_basin.py
-scripts/02_build_silver_gold_basin.py
 
 # Large raw/netcdf & model archives
 *.nc
