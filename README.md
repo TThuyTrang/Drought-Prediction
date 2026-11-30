@@ -1,4 +1,5 @@
-# DroughtLens Mekong Delta — Basin-Aware Drought Monitoring & Forecasting System
+git commit -m "docs: update README"
+git push origin main# DroughtLens Mekong Delta — Basin-Aware Drought Monitoring & Forecasting System
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-Web%20Portal-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
@@ -23,7 +24,7 @@ The Vietnamese Mekong Delta is Vietnam's largest agricultural and aquaculture hu
 
 ### How DroughtLens Solves It
 - **Teleconnection & Basin-Aware Architecture (v2):** Discovers and exploits the empirical **2-month hydrological propagation lag** ($r = 0.870$ across all 13 provinces) from Upstream Mekong rainfall to Mekong Delta SPEI-3m, combined with **ENSO ONI** anomalies.
-- **Hydrological Residual Learning ($\Delta\text{SPEI}$):** Reframes prediction from absolute values to incremental changes ($\Delta\text{SPEI}_{t+1} = \text{SPEI}_{t+1} - \text{SPEI}_t$), eliminating phase lag and cutting test RMSE by **$37.3\%$–$39.6\%$** compared to Baseline v1.
+- **Hydrological Residual Learning ($\Delta$SPEI):** Reframes prediction from absolute values to incremental changes (`ΔSPEI(t+1) = SPEI(t+1) - SPEI(t)`), eliminating phase lag and cutting test RMSE by **37.3–39.6%** compared to Baseline v1.
 - **Role-Based Web Portal & Automated MLOps:** Delivers a 5-page **Streamlit** application (with 3-role RBAC and SQLite 3NF database) backed by monthly automated ingestion, Data Quality Gates, and Champion-vs-Challenger retraining.
 
 ---
