@@ -19,7 +19,7 @@ data/*
 data/silver/*
 !data/silver/boundaries/
 !data/silver/boundaries/**
-data/drought_app.db
+!data/drought_app.db
 data/drought_app.db-*
 
 # Large raw/netcdf & model archives
