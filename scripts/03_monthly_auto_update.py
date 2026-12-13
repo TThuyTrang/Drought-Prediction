@@ -20,8 +20,11 @@ import logging
 import math
 import os
 import sys
+import tempfile
 import time
+import urllib.request
 import uuid
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -60,6 +63,40 @@ DEFAULT_FORECAST_DIR = PROJECT_ROOT / "data" / "gold" / "drought_forecasting"
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "drought_app.db"
 LEGACY_GOLD_PARQUET = PROJECT_ROOT / "data" / "gold" / "features" / "gold_drought_features.parquet"
 LEGACY_GOLD_CSV = PROJECT_ROOT / "data" / "gold" / "features" / "gold_drought_features.csv"
+UPSTREAM_POLY_PATH = PROJECT_ROOT / "data" / "silver" / "boundaries" / "mekong_upstream_polygon.geojson"
+NOAA_ONI_URL = "https://www.cpc.ncep.noaa.gov/data/indices/oni.ascii.txt"
+CDS_DATASET = "reanalysis-era5-land-monthly-means"
+CDS_AREA = [23.5, 97.5, 8.0, 108.5]  # [North, West, South, East] bao trùm ĐBSCL + Thượng nguồn Mê Kông
+CDS_VARIABLES = [
+    "2m_temperature",
+    "total_precipitation",
+    "potential_evaporation",
+    "volumetric_soil_water_layer_1",
+    "volumetric_soil_water_layer_3",
+]
+HISTORICAL_REF_CUTOFF = pd.Timestamp("2026-01-01")
+NOAA_SEASON_TO_MONTH: dict[str, int] = {
+    "DJF": 1,
+    "JFM": 2,
+    "FMA": 3,
+    "MAM": 4,
+    "AMJ": 5,
+    "MJJ": 6,
+    "JJA": 7,
+    "JAS": 8,
+    "ASO": 9,
+    "SON": 10,
+    "OND": 11,
+    "NDJ": 12,
+}
+
+
+class CDSLicenceNotAcceptedError(RuntimeError):
+    """Ngoại lệ khi tài khoản CDS chưa bấm Accept Terms of Use cho bộ dữ liệu ERA5-Land."""
+
+
+class CDSDataUnavailableError(RuntimeError):
+    """Ngoại lệ khi tháng mục tiêu chưa được công bố trên Copernicus CDS."""
 LEGACY_GOLD_COLS: list[str] = [
     "valid_time",
     "year",
@@ -140,6 +177,333 @@ def _has_cdsapi_credentials() -> bool:
         content = rc_path.read_text(encoding="utf-8", errors="ignore")
         return "key:" in content
     return False
+
+
+def _fetch_noaa_oni_table(timeout: int = 30) -> dict[pd.Timestamp, float]:
+    """Tải bảng chỉ số ENSO ONI thật từ NOAA CPC (oni.ascii.txt)."""
+    req = urllib.request.Request(
+        NOAA_ONI_URL,
+        headers={"User-Agent": "DroughtLens-MLOps/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw_text = resp.read().decode("utf-8", errors="ignore")
+
+    oni_map: dict[pd.Timestamp, float] = {}
+    for line in raw_text.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or parts[0] == "SEAS":
+            continue
+        seas, yr_str, anom_str = parts[0].strip(), parts[1].strip(), parts[3].strip()
+        m_num = NOAA_SEASON_TO_MONTH.get(seas)
+        if m_num is None:
+            continue
+        try:
+            ts = pd.Timestamp(year=int(yr_str), month=m_num, day=1)
+            val = float(anom_str)
+            if math.isfinite(val):
+                oni_map[ts] = val
+        except ValueError:
+            continue
+    return oni_map
+
+
+def _resolve_oni_for_month(
+    target_ts: pd.Timestamp,
+    oni_table: dict[pd.Timestamp, float],
+    fallback_oni: float,
+) -> float:
+    """Lấy giá trị NOAA ONI của tháng mục tiêu; nếu NOAA trễ 1 tháng thì carry-forward giá trị mới nhất."""
+    if target_ts in oni_table:
+        return float(oni_table[target_ts])
+    prior_dates = sorted(ts for ts in oni_table if ts < target_ts)
+    if prior_dates:
+        latest_pub = prior_dates[-1]
+        val = float(oni_table[latest_pub])
+        logger.warning(
+            "[NOAA ONI] Tháng %s chưa có trên NOAA CPC; sử dụng giá trị công bố gần nhất (%s: %+.2f).",
+            target_ts.strftime("%Y-%m"),
+            latest_pub.strftime("%Y-%m"),
+            val,
+        )
+        return val
+    logger.warning(
+        "[NOAA ONI] Không đọc được bảng NOAA CPC cho tháng %s; giữ nguyên ONI tháng liền trước (%+.2f).",
+        target_ts.strftime("%Y-%m"),
+        fallback_oni,
+    )
+    return float(fallback_oni)
+
+
+def _download_and_extract_era5_month(
+    target_ts: pd.Timestamp,
+    grid_ref_df: pd.DataFrame,
+) -> dict[str, Any]:
+    """Tải ERA5-Land monthly thật qua Copernicus CDS API cho 1 tháng và quy đổi đơn vị vật lý."""
+    import cdsapi
+    import geopandas as gpd
+    import regionmask
+    import xarray as xr
+
+    target_str = target_ts.strftime("%Y-%m")
+    days_in_month = int(target_ts.days_in_month)
+    request_payload = {
+        "product_type": ["monthly_averaged_reanalysis"],
+        "variable": CDS_VARIABLES,
+        "year": [f"{target_ts.year:04d}"],
+        "month": [f"{target_ts.month:02d}"],
+        "time": ["00:00"],
+        "data_format": "netcdf",
+        "download_format": "unarchived",
+        "area": CDS_AREA,
+    }
+
+    with tempfile.TemporaryDirectory(prefix="era5_live_") as tmpdir:
+        tmp_path = Path(tmpdir)
+        download_path = tmp_path / f"era5_land_{target_ts.strftime('%Y_%m')}.nc"
+        logger.info("[CDS API] Đang tải ERA5-Land monthly tháng %s (area=%s)...", target_str, CDS_AREA)
+        try:
+            client = cdsapi.Client(quiet=True)
+            client.retrieve(CDS_DATASET, request_payload, str(download_path))
+        except Exception as exc:
+            err_lower = str(exc).lower()
+            if "403" in err_lower or "licence" in err_lower or "license" in err_lower or "terms" in err_lower:
+                raise CDSLicenceNotAcceptedError(
+                    f"Copernicus CDS trả về lỗi 403 / chưa chấp nhận điều khoản sử dụng (Required licences not accepted): {exc}. "
+                    "Vui lòng mở https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land-monthly-means?tab=download#manage-licences "
+                    "và bấm Accept Terms rồi chạy lại."
+                ) from exc
+            if any(
+                tok in err_lower
+                for tok in ("400", "404", "no data", "not available", "empty", "no matching", "invalid request", "bad request")
+            ):
+                raise CDSDataUnavailableError(
+                    f"Dữ liệu ERA5-Land monthly tháng {target_str} chưa được công bố trên Copernicus CDS ({exc})."
+                ) from exc
+            raise CDSDataUnavailableError(
+                f"Không thể tải ERA5-Land tháng {target_str} từ Copernicus CDS ({exc})."
+            ) from exc
+
+        if not download_path.is_file() or download_path.stat().st_size == 0:
+            raise CDSDataUnavailableError(f"Tệp tải về từ CDS cho tháng {target_str} rỗng hoặc không tồn tại.")
+
+        # Xử lý dự phòng nếu CDS đóng gói thành tệp zip chứa .nc
+        nc_file = download_path
+        if zipfile.is_zipfile(download_path):
+            with zipfile.ZipFile(download_path, "r") as zf:
+                nc_members = [m for m in zf.namelist() if m.endswith(".nc")]
+                if not nc_members:
+                    raise CDSDataUnavailableError(f"Gói zip từ CDS tháng {target_str} không chứa tệp NetCDF.")
+                zf.extract(nc_members[0], path=tmp_path)
+                nc_file = tmp_path / nc_members[0]
+
+        with xr.open_dataset(nc_file, engine="netcdf4") as ds:
+            # Chuẩn hóa tên chiều thời gian và chọn lát cắt đầu tiên
+            time_dim = "valid_time" if "valid_time" in ds.dims else ("time" if "time" in ds.dims else None)
+            ds_slice = ds.isel({time_dim: 0}) if time_dim is not None else ds
+            if "expver" in ds_slice.dims:
+                ds_slice = ds_slice.isel(expver=0)
+
+            lat_name = "latitude" if "latitude" in ds_slice.coords else "lat"
+            lon_name = "longitude" if "longitude" in ds_slice.coords else "lon"
+
+            # Quy đổi đơn vị vật lý khớp 100% với notebooks/02_silver_transformation.ipynb
+            temp_c = ds_slice["t2m"] - 273.15
+            precip_mm = xr.where(ds_slice["tp"] * 1000.0 * days_in_month > 0.0, ds_slice["tp"] * 1000.0 * days_in_month, 0.0)
+            pet_mm = xr.where(np.abs(ds_slice["pev"]) * 1000.0 * days_in_month > 0.0, np.abs(ds_slice["pev"]) * 1000.0 * days_in_month, 0.0)
+            wb_mm = precip_mm - pet_mm
+            swvl1 = ds_slice["swvl1"]
+            swvl3 = ds_slice["swvl3"]
+
+            # 1) Trích xuất đúng 326 cặp (latitude, longitude) của ĐBSCL bằng .sel(..., method="nearest")
+            lats_da = xr.DataArray(grid_ref_df["latitude"].to_numpy(dtype=np.float64), dims="points")
+            lons_da = xr.DataArray(grid_ref_df["longitude"].to_numpy(dtype=np.float64), dims="points")
+            sel_kw = {lat_name: lats_da, lon_name: lons_da, "method": "nearest"}
+
+            grid_temp = temp_c.sel(**sel_kw).to_numpy().astype(np.float64)
+            grid_precip = precip_mm.sel(**sel_kw).to_numpy().astype(np.float64)
+            grid_pet = pet_mm.sel(**sel_kw).to_numpy().astype(np.float64)
+            grid_wb = wb_mm.sel(**sel_kw).to_numpy().astype(np.float64)
+            grid_swvl1 = swvl1.sel(**sel_kw).to_numpy().astype(np.float64)
+            grid_swvl3 = swvl3.sel(**sel_kw).to_numpy().astype(np.float64)
+
+            # Kiểm tra NaN cho các ô ven biển (nếu có thì nội suy từ ô đất liền lân cận gần nhất)
+            nan_mask = (
+                np.isnan(grid_temp)
+                | np.isnan(grid_precip)
+                | np.isnan(grid_wb)
+                | np.isnan(grid_swvl1)
+                | np.isnan(grid_swvl3)
+            )
+            if nan_mask.any():
+                valid_idx = np.where(~nan_mask)[0]
+                if len(valid_idx) == 0:
+                    raise CDSDataUnavailableError(f"Toàn bộ 326 ô lưới ĐBSCL tháng {target_str} đều NaN trong tệp CDS.")
+                ref_lats = grid_ref_df["latitude"].to_numpy(dtype=np.float64)
+                ref_lons = grid_ref_df["longitude"].to_numpy(dtype=np.float64)
+                for bad_i in np.where(nan_mask)[0]:
+                    dists = (ref_lats[valid_idx] - ref_lats[bad_i]) ** 2 + (ref_lons[valid_idx] - ref_lons[bad_i]) ** 2
+                    nn = valid_idx[int(np.argmin(dists))]
+                    grid_temp[bad_i] = grid_temp[nn]
+                    grid_precip[bad_i] = grid_precip[nn]
+                    grid_pet[bad_i] = grid_pet[nn]
+                    grid_wb[bad_i] = grid_wb[nn]
+                    grid_swvl1[bad_i] = grid_swvl1[nn]
+                    grid_swvl3[bad_i] = grid_swvl3[nn]
+                logger.warning(
+                    "[CDS API] Đã nội suy %d ô ven biển có NaN từ ô đất liền lân cận (tháng %s).",
+                    int(nan_mask.sum()),
+                    target_str,
+                )
+
+            # 2) Thượng nguồn Mê Kông: cắt theo đa giác regionmask (fallback bounding box Lat [10,23], Lon [98,108])
+            if UPSTREAM_POLY_PATH.is_file():
+                up_gdf = gpd.read_file(UPSTREAM_POLY_PATH)
+                up_gdf = up_gdf.set_crs("EPSG:4326") if up_gdf.crs is None else up_gdf.to_crs("EPSG:4326")
+                up_mask = regionmask.mask_geopandas(up_gdf, ds_slice[lon_name], ds_slice[lat_name]) == 0
+                up_precip_mean = float(precip_mm.where(up_mask).mean(skipna=True).item())
+                up_pet_mean = float(pet_mm.where(up_mask).mean(skipna=True).item())
+                up_swvl1_mean = float(swvl1.where(up_mask).mean(skipna=True).item())
+            else:
+                logger.warning("[CDS API] Không thấy %s; dùng fallback bounding box thượng nguồn.", UPSTREAM_POLY_PATH)
+                lat_c = ds_slice[lat_name]
+                lon_c = ds_slice[lon_name]
+                bbox_mask = (lat_c >= 10.0) & (lat_c <= 23.0) & (lon_c >= 98.0) & (lon_c <= 108.0)
+                up_precip_mean = float(precip_mm.where(bbox_mask).mean(skipna=True).item())
+                up_pet_mean = float(pet_mm.where(bbox_mask).mean(skipna=True).item())
+                up_swvl1_mean = float(swvl1.where(bbox_mask).mean(skipna=True).item())
+
+    return {
+        "temp_mean_celsius": grid_temp,
+        "precip_monthly_mm": grid_precip,
+        "pet_monthly_mm": grid_pet,
+        "water_balance_mm": grid_wb,
+        "soil_moisture_surface": grid_swvl1,
+        "soil_moisture_rootzone": grid_swvl3,
+        "upstream_precip_mm": up_precip_mean,
+        "upstream_pet_mm": up_pet_mean,
+        "upstream_swvl1": up_swvl1_mean,
+    }
+
+
+def _build_live_gold_month_rows(
+    working_gold: pd.DataFrame,
+    target_ts: pd.Timestamp,
+    era5_data: dict[str, Any],
+    oni_val: float,
+) -> pd.DataFrame:
+    """Tính đầy đủ 33 cột tầng Gold chuẩn (Z-score SPI/SPEI-3m theo lịch sử thật, lags 1-3, mùa vụ)."""
+    ref_df = (
+        working_gold[working_gold["valid_time"] <= HISTORICAL_REF_CUTOFF]
+        .sort_values(["latitude", "longitude", "valid_time"])
+        .copy()
+    )
+    if ref_df.empty:
+        ref_df = working_gold.sort_values(["latitude", "longitude", "valid_time"]).copy()
+
+    # Tham số chuẩn hóa Z-score 3 tháng theo từng ô lưới trên chuỗi lịch sử thật
+    ref_grp = ref_df.groupby(["latitude", "longitude"], sort=False)
+    ref_df["_pr_roll3"] = ref_grp["precip_monthly_mm"].transform(lambda s: s.rolling(3, min_periods=3).sum())
+    ref_df["_wb_roll3"] = ref_grp["water_balance_mm"].transform(lambda s: s.rolling(3, min_periods=3).sum())
+    grid_stats = (
+        ref_df.groupby(["latitude", "longitude"], as_index=False)
+        .agg(
+            pr_mean=("_pr_roll3", "mean"),
+            pr_std=("_pr_roll3", "std"),
+            wb_mean=("_wb_roll3", "mean"),
+            wb_std=("_wb_roll3", "std"),
+        )
+    )
+
+    # Tham số chuẩn hóa Z-score 3 tháng cho Thượng nguồn Mê Kông
+    up_ref = (
+        ref_df.drop_duplicates(subset=["valid_time"])
+        .sort_values("valid_time")
+        .reset_index(drop=True)
+    )
+    up_wb_roll3 = (up_ref["upstream_precip_mm"] - up_ref["upstream_pet_mm"]).rolling(3, min_periods=3).sum()
+    up_wb_mean = float(up_wb_roll3.mean())
+    up_wb_std = float(up_wb_roll3.std())
+
+    # Lấy các lát cắt t-1, t-2, t-3 từ working_gold để tính cửa sổ trượt 3 tháng & biến trễ nhân quả
+    t_m1 = target_ts - pd.offsets.MonthBegin(1)
+    t_m2 = target_ts - pd.offsets.MonthBegin(2)
+    t_m3 = target_ts - pd.offsets.MonthBegin(3)
+
+    s_m1 = working_gold[working_gold["valid_time"] == t_m1].sort_values(["latitude", "longitude"]).reset_index(drop=True)
+    s_m2 = working_gold[working_gold["valid_time"] == t_m2].sort_values(["latitude", "longitude"]).reset_index(drop=True)
+    s_m3 = working_gold[working_gold["valid_time"] == t_m3].sort_values(["latitude", "longitude"]).reset_index(drop=True)
+    if len(s_m1) != EXPECTED_GRID_CELLS or len(s_m2) != EXPECTED_GRID_CELLS or len(s_m3) != EXPECTED_GRID_CELLS:
+        raise ValueError(
+            f"Thiếu dữ liệu liền trước ({t_m3:%Y-%m}..{t_m1:%Y-%m}) để tính biến trễ 3 tháng cho {target_ts:%Y-%m}."
+        )
+
+    out = s_m1[["latitude", "longitude", "province", "is_coastal_zone"]].copy()
+    out = out.merge(grid_stats, on=["latitude", "longitude"], how="left")
+
+    out["valid_time"] = target_ts
+    out["year"] = int(target_ts.year)
+    out["month"] = int(target_ts.month)
+    out["temp_mean_celsius"] = era5_data["temp_mean_celsius"]
+    out["precip_monthly_mm"] = era5_data["precip_monthly_mm"]
+    out["water_balance_mm"] = era5_data["water_balance_mm"]
+    out["soil_moisture_surface"] = era5_data["soil_moisture_surface"]
+    out["soil_moisture_rootzone"] = era5_data["soil_moisture_rootzone"]
+
+    # Tính SPI-3m và SPEI-3m tại chỗ (tổng 3 tháng: t, t-1, t-2)
+    pr_roll_new = out["precip_monthly_mm"].to_numpy() + s_m1["precip_monthly_mm"].to_numpy() + s_m2["precip_monthly_mm"].to_numpy()
+    wb_roll_new = out["water_balance_mm"].to_numpy() + s_m1["water_balance_mm"].to_numpy() + s_m2["water_balance_mm"].to_numpy()
+    out["spi_3m"] = (pr_roll_new - out["pr_mean"].to_numpy()) / (out["pr_std"].to_numpy() + 1e-6)
+    out["spei_3m"] = (wb_roll_new - out["wb_mean"].to_numpy()) / (out["wb_std"].to_numpy() + 1e-6)
+
+    # Biến trễ nhân quả tại chỗ (1m, 2m)
+    out["precip_lag_1m"] = s_m1["precip_monthly_mm"].to_numpy()
+    out["precip_lag_2m"] = s_m2["precip_monthly_mm"].to_numpy()
+    out["spei_3m_lag_1m"] = s_m1["spei_3m"].to_numpy()
+    out["spei_3m_lag_2m"] = s_m2["spei_3m"].to_numpy()
+
+    # Thượng nguồn Mê Kông & upstream_spei_3m
+    up_p_t = float(era5_data["upstream_precip_mm"])
+    up_pet_t = float(era5_data["upstream_pet_mm"])
+    up_sw_t = float(era5_data["upstream_swvl1"])
+    up_wb_t = up_p_t - up_pet_t
+    up_wb_m1 = float(s_m1["upstream_precip_mm"].iloc[0]) - float(s_m1["upstream_pet_mm"].iloc[0])
+    up_wb_m2 = float(s_m2["upstream_precip_mm"].iloc[0]) - float(s_m2["upstream_pet_mm"].iloc[0])
+    up_spei_t = (up_wb_t + up_wb_m1 + up_wb_m2 - up_wb_mean) / (up_wb_std + 1e-6)
+
+    out["upstream_precip_mm"] = up_p_t
+    out["upstream_pet_mm"] = up_pet_t
+    out["upstream_swvl1"] = up_sw_t
+    out["upstream_spei_3m"] = float(up_spei_t)
+    out["upstream_precip_lag_1m"] = float(s_m1["upstream_precip_mm"].iloc[0])
+    out["upstream_precip_lag_2m"] = float(s_m2["upstream_precip_mm"].iloc[0])
+    out["upstream_precip_lag_3m"] = float(s_m3["upstream_precip_mm"].iloc[0])
+    out["upstream_spei_3m_lag_1m"] = float(s_m1["upstream_spei_3m"].iloc[0])
+    out["upstream_spei_3m_lag_2m"] = float(s_m2["upstream_spei_3m"].iloc[0])
+
+    # ENSO ONI & biến trễ (1m, 2m)
+    out["enso_oni"] = float(oni_val)
+    out["enso_oni_lag_1m"] = float(s_m1["enso_oni"].iloc[0])
+    out["enso_oni_lag_2m"] = float(s_m2["enso_oni"].iloc[0])
+
+    # Đặc trưng mùa vụ thủy văn
+    m_num = int(target_ts.month)
+    out["hydro_sin"] = float(np.sin(2.0 * np.pi * m_num / 12.0))
+    out["hydro_cos"] = float(np.cos(2.0 * np.pi * m_num / 12.0))
+    out["is_dry_inflow_season"] = 1 if m_num in DRY_INFLOW_MONTHS else 0
+
+    out = out.drop(columns=["pr_mean", "pr_std", "wb_mean", "wb_std"])
+
+    # Khớp chính xác thứ tự 33 cột & dtypes với working_gold
+    ordered = out[list(working_gold.columns)].copy()
+    for col in working_gold.columns:
+        try:
+            if pd.api.types.is_integer_dtype(working_gold[col].dtype):
+                ordered[col] = ordered[col].astype(working_gold[col].dtype)
+            elif pd.api.types.is_float_dtype(working_gold[col].dtype):
+                ordered[col] = ordered[col].astype(working_gold[col].dtype)
+        except Exception:
+            pass
+    return ordered.reset_index(drop=True)
 
 
 def _simulate_next_month_rows(gold_df: pd.DataFrame, target_ts: pd.Timestamp) -> pd.DataFrame:
@@ -370,6 +734,9 @@ def run_monthly_pipeline(
         forecast_month_str,
     )
 
+    working_gold = gold_df.copy()
+    months_added = 0
+
     if mode == "live":
         if not _has_cdsapi_credentials():
             skip_msg = (
@@ -385,103 +752,205 @@ def run_monthly_pipeline(
                 )
             return {"run_id": run_id, "status": "SKIPPED_NO_NEW_DATA", "message": skip_msg, "exit_code": 0}
 
-        # Kiểm tra tháng mục tiêu đã tồn tại trong Gold chưa (lũy đẳng)
-        if (gold_df["valid_time"] == target_ts).any():
-            skip_msg = f"Dữ liệu tháng {target_month_str} đã tồn tại trong Gold. Bỏ qua tải trùng (SKIPPED_NO_NEW_DATA)."
-            logger.info(skip_msg)
-            finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            if not dry_run:
-                db.record_pipeline_run(
-                    run_id, started_str, finished_str, time.perf_counter() - t0,
-                    mode, target_month_str, 0, 0, 0, "SKIPPED_NO_NEW_DATA", skip_msg,
-                )
-            return {"run_id": run_id, "status": "SKIPPED_NO_NEW_DATA", "message": skip_msg, "exit_code": 0}
-
-        # Thử kết nối CDS API để kiểm tra khả dụng tháng mới
+        # Tải bảng NOAA ONI 1 lần cho cả chu kỳ
         try:
-            import cdsapi  # noqa: F401
-            skip_msg = (
-                f"Dữ liệu ERA5-Land monthly tháng {target_month_str} chưa được công bố hoàn chỉnh trên Copernicus CDS. "
-                "Bỏ qua an toàn (SKIPPED_NO_NEW_DATA)."
-            )
-            logger.warning(skip_msg)
-            finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            if not dry_run:
-                db.record_pipeline_run(
-                    run_id, started_str, finished_str, time.perf_counter() - t0,
-                    mode, target_month_str, 0, 0, 0, "SKIPPED_NO_NEW_DATA", skip_msg,
-                )
-            return {"run_id": run_id, "status": "SKIPPED_NO_NEW_DATA", "message": skip_msg, "exit_code": 0}
+            oni_table = _fetch_noaa_oni_table()
+            logger.info("[NOAA ONI] Đã tải %d mốc ENSO ONI từ NOAA CPC (mới nhất: %s).", len(oni_table), max(oni_table).strftime("%Y-%m") if oni_table else "N/A")
         except Exception as exc:
-            skip_msg = f"Không thể kết nối CDS API ({exc}); thoát an toàn với SKIPPED_NO_NEW_DATA."
-            logger.warning(skip_msg)
-            finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            if not dry_run:
-                db.record_pipeline_run(
-                    run_id, started_str, finished_str, time.perf_counter() - t0,
-                    mode, target_month_str, 0, 0, 0, "SKIPPED_NO_NEW_DATA", skip_msg,
-                )
-            return {"run_id": run_id, "status": "SKIPPED_NO_NEW_DATA", "message": skip_msg, "exit_code": 0}
+            logger.warning("[NOAA ONI] Không thể kết nối NOAA CPC (%s); sẽ dùng carry-forward từ Gold.", exc)
+            oni_table = {}
 
-    # Chế độ `simulate`: hỗ trợ chạy 1 tháng kế tiếp hoặc `--catch-up` nối chuỗi tới tháng gần nhất hiện tại
-    working_gold = gold_df.copy()
-    months_added = 0
-    if catch_up:
-        end_ts = _parse_target_month(latest_ts, target_month) if target_month else _get_catch_up_end_month()
-        cur_ts = latest_ts + pd.offsets.MonthBegin(1)
-        if cur_ts > end_ts:
-            target_ts = latest_ts
-            target_month_str = target_ts.strftime("%Y-%m")
-            forecast_month_str = (target_ts + pd.offsets.MonthBegin(1)).strftime("%Y-%m")
-            new_month_df = working_gold[working_gold["valid_time"] == target_ts].copy().reset_index(drop=True)
-            logger.info("[Bước 1/5] Dữ liệu Gold đã bắt kịp mốc %s, không cần sinh thêm tháng.", target_month_str)
-        else:
-            last_generated = None
+        grid_ref_df = (
+            working_gold[working_gold["valid_time"] == latest_ts][["latitude", "longitude", "province", "is_coastal_zone"]]
+            .sort_values(["latitude", "longitude"])
+            .reset_index(drop=True)
+        )
+
+        if catch_up:
+            end_ts = _parse_target_month(latest_ts, target_month) if target_month else _get_catch_up_end_month()
+            cur_ts = latest_ts + pd.offsets.MonthBegin(1)
+            if cur_ts > end_ts:
+                skip_msg = f"Dữ liệu Gold đã bắt kịp mốc {latest_ts:%Y-%m}, không cần tải thêm (SKIPPED_NO_NEW_DATA)."
+                logger.info(skip_msg)
+                finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                if not dry_run:
+                    db.record_pipeline_run(
+                        run_id, started_str, finished_str, time.perf_counter() - t0,
+                        mode, latest_ts.strftime("%Y-%m"), 0, 0, 0, "SKIPPED_NO_NEW_DATA", skip_msg,
+                    )
+                return {"run_id": run_id, "status": "SKIPPED_NO_NEW_DATA", "message": skip_msg, "exit_code": 0}
+
+            last_live_df = None
+            last_live_ts = latest_ts
             while cur_ts <= end_ts:
                 cur_m_str = cur_ts.strftime("%Y-%m")
-                sim_m = _simulate_next_month_rows(working_gold, cur_ts)
-                ok_m, errs_m = run_data_quality_gate(sim_m, cur_m_str)
+                try:
+                    era5_m = _download_and_extract_era5_month(cur_ts, grid_ref_df)
+                except CDSLicenceNotAcceptedError as exc:
+                    err_msg = str(exc)
+                    logger.error(err_msg)
+                    finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    if not dry_run:
+                        db.record_pipeline_run(
+                            run_id, started_str, finished_str, time.perf_counter() - t0,
+                            mode, cur_m_str, 0, 0, 0, "FAILED", err_msg,
+                        )
+                    return {"run_id": run_id, "status": "FAILED", "message": err_msg, "exit_code": 1}
+                except CDSDataUnavailableError as exc:
+                    logger.warning("[Live Catch-up] Dừng cuốn chiếu tại tháng %s: %s", cur_m_str, exc)
+                    break
+
+                prev_oni = float(working_gold.loc[working_gold["valid_time"] == working_gold["valid_time"].max(), "enso_oni"].iloc[0])
+                oni_m = _resolve_oni_for_month(cur_ts, oni_table, prev_oni)
+                live_m = _build_live_gold_month_rows(working_gold, cur_ts, era5_m, oni_m)
+                ok_m, errs_m = run_data_quality_gate(live_m, cur_m_str)
                 if not ok_m:
-                    err_msg = f"Data Quality Gate thất bại ở tháng {cur_m_str}: " + " | ".join(errs_m)
+                    err_msg = f"Data Quality Gate thất bại ở tháng live {cur_m_str}: " + " | ".join(errs_m)
                     logger.error("[Bước 2/5] %s", err_msg)
                     finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     if not dry_run:
                         db.record_pipeline_run(
                             run_id, started_str, finished_str, time.perf_counter() - t0,
-                            mode, cur_m_str, len(sim_m), 0, 0, "FAILED", err_msg,
+                            mode, cur_m_str, len(live_m), 0, 0, "FAILED", err_msg,
                         )
                     return {"run_id": run_id, "status": "FAILED", "message": err_msg, "exit_code": 1}
+
                 working_gold = (
-                    pd.concat([working_gold, sim_m], ignore_index=True)
+                    pd.concat([working_gold, live_m], ignore_index=True)
                     .drop_duplicates(subset=["valid_time", "latitude", "longitude"], keep="last")
                     .sort_values(["valid_time", "latitude", "longitude"])
                     .reset_index(drop=True)
                 )
-                last_generated = sim_m
+                last_live_df = live_m
+                last_live_ts = cur_ts
                 months_added += 1
                 cur_ts = cur_ts + pd.offsets.MonthBegin(1)
 
-            target_ts = end_ts
+            if months_added == 0 or last_live_df is None:
+                skip_msg = f"Không có tháng mới nào khả dụng trên Copernicus CDS sau mốc {latest_ts:%Y-%m} (SKIPPED_NO_NEW_DATA)."
+                logger.warning(skip_msg)
+                finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                if not dry_run:
+                    db.record_pipeline_run(
+                        run_id, started_str, finished_str, time.perf_counter() - t0,
+                        mode, target_month_str, 0, 0, 0, "SKIPPED_NO_NEW_DATA", skip_msg,
+                    )
+                return {"run_id": run_id, "status": "SKIPPED_NO_NEW_DATA", "message": skip_msg, "exit_code": 0}
+
+            target_ts = last_live_ts
             target_month_str = target_ts.strftime("%Y-%m")
             forecast_month_str = (target_ts + pd.offsets.MonthBegin(1)).strftime("%Y-%m")
-            new_month_df = last_generated if last_generated is not None else working_gold[working_gold["valid_time"] == target_ts].copy()
+            new_month_df = last_live_df
             logger.info(
-                "[Bước 1/5] Catch-up hoàn tất: đã nối thêm %d tháng mô phỏng tới mốc %s (tổng %d dòng Gold).",
+                "[Bước 1/5] Live catch-up hoàn tất: đã tải %d tháng dữ liệu THẬT tới mốc %s (tổng %d dòng Gold).",
                 months_added,
                 target_month_str,
                 len(working_gold),
             )
-    elif (working_gold["valid_time"] == target_ts).any():
-        new_month_df = working_gold[working_gold["valid_time"] == target_ts].copy().reset_index(drop=True)
+        else:
+            # Kiểm tra tháng mục tiêu đã tồn tại trong Gold chưa (lũy đẳng)
+            if (working_gold["valid_time"] == target_ts).any():
+                skip_msg = f"Dữ liệu tháng {target_month_str} đã tồn tại trong Gold. Bỏ qua tải trùng (SKIPPED_NO_NEW_DATA)."
+                logger.info(skip_msg)
+                finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                if not dry_run:
+                    db.record_pipeline_run(
+                        run_id, started_str, finished_str, time.perf_counter() - t0,
+                        mode, target_month_str, 0, 0, 0, "SKIPPED_NO_NEW_DATA", skip_msg,
+                    )
+                return {"run_id": run_id, "status": "SKIPPED_NO_NEW_DATA", "message": skip_msg, "exit_code": 0}
+
+            try:
+                era5_data = _download_and_extract_era5_month(target_ts, grid_ref_df)
+            except CDSLicenceNotAcceptedError as exc:
+                err_msg = str(exc)
+                logger.error(err_msg)
+                finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                if not dry_run:
+                    db.record_pipeline_run(
+                        run_id, started_str, finished_str, time.perf_counter() - t0,
+                        mode, target_month_str, 0, 0, 0, "FAILED", err_msg,
+                    )
+                return {"run_id": run_id, "status": "FAILED", "message": err_msg, "exit_code": 1}
+            except CDSDataUnavailableError as exc:
+                skip_msg = f"{exc} Bỏ qua an toàn (SKIPPED_NO_NEW_DATA)."
+                logger.warning(skip_msg)
+                finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                if not dry_run:
+                    db.record_pipeline_run(
+                        run_id, started_str, finished_str, time.perf_counter() - t0,
+                        mode, target_month_str, 0, 0, 0, "SKIPPED_NO_NEW_DATA", skip_msg,
+                    )
+                return {"run_id": run_id, "status": "SKIPPED_NO_NEW_DATA", "message": skip_msg, "exit_code": 0}
+
+            prev_oni = float(working_gold.loc[working_gold["valid_time"] == latest_ts, "enso_oni"].iloc[0])
+            oni_val = _resolve_oni_for_month(target_ts, oni_table, prev_oni)
+            new_month_df = _build_live_gold_month_rows(working_gold, target_ts, era5_data, oni_val)
+            working_gold = (
+                pd.concat([working_gold, new_month_df], ignore_index=True)
+                .drop_duplicates(subset=["valid_time", "latitude", "longitude"], keep="last")
+                .sort_values(["valid_time", "latitude", "longitude"])
+                .reset_index(drop=True)
+            )
+            months_added = 1
     else:
-        new_month_df = _simulate_next_month_rows(working_gold, target_ts)
-        working_gold = (
-            pd.concat([working_gold, new_month_df], ignore_index=True)
-            .drop_duplicates(subset=["valid_time", "latitude", "longitude"], keep="last")
-            .sort_values(["valid_time", "latitude", "longitude"])
-            .reset_index(drop=True)
-        )
-        months_added = 1
+        # Chế độ `simulate`: hỗ trợ chạy 1 tháng kế tiếp hoặc `--catch-up` nối chuỗi tới tháng gần nhất hiện tại
+        if catch_up:
+            end_ts = _parse_target_month(latest_ts, target_month) if target_month else _get_catch_up_end_month()
+            cur_ts = latest_ts + pd.offsets.MonthBegin(1)
+            if cur_ts > end_ts:
+                target_ts = latest_ts
+                target_month_str = target_ts.strftime("%Y-%m")
+                forecast_month_str = (target_ts + pd.offsets.MonthBegin(1)).strftime("%Y-%m")
+                new_month_df = working_gold[working_gold["valid_time"] == target_ts].copy().reset_index(drop=True)
+                logger.info("[Bước 1/5] Dữ liệu Gold đã bắt kịp mốc %s, không cần sinh thêm tháng.", target_month_str)
+            else:
+                last_generated = None
+                while cur_ts <= end_ts:
+                    cur_m_str = cur_ts.strftime("%Y-%m")
+                    sim_m = _simulate_next_month_rows(working_gold, cur_ts)
+                    ok_m, errs_m = run_data_quality_gate(sim_m, cur_m_str)
+                    if not ok_m:
+                        err_msg = f"Data Quality Gate thất bại ở tháng {cur_m_str}: " + " | ".join(errs_m)
+                        logger.error("[Bước 2/5] %s", err_msg)
+                        finished_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        if not dry_run:
+                            db.record_pipeline_run(
+                                run_id, started_str, finished_str, time.perf_counter() - t0,
+                                mode, cur_m_str, len(sim_m), 0, 0, "FAILED", err_msg,
+                            )
+                        return {"run_id": run_id, "status": "FAILED", "message": err_msg, "exit_code": 1}
+                    working_gold = (
+                        pd.concat([working_gold, sim_m], ignore_index=True)
+                        .drop_duplicates(subset=["valid_time", "latitude", "longitude"], keep="last")
+                        .sort_values(["valid_time", "latitude", "longitude"])
+                        .reset_index(drop=True)
+                    )
+                    last_generated = sim_m
+                    months_added += 1
+                    cur_ts = cur_ts + pd.offsets.MonthBegin(1)
+
+                target_ts = end_ts
+                target_month_str = target_ts.strftime("%Y-%m")
+                forecast_month_str = (target_ts + pd.offsets.MonthBegin(1)).strftime("%Y-%m")
+                new_month_df = last_generated if last_generated is not None else working_gold[working_gold["valid_time"] == target_ts].copy()
+                logger.info(
+                    "[Bước 1/5] Catch-up hoàn tất: đã nối thêm %d tháng mô phỏng tới mốc %s (tổng %d dòng Gold).",
+                    months_added,
+                    target_month_str,
+                    len(working_gold),
+                )
+        elif (working_gold["valid_time"] == target_ts).any():
+            new_month_df = working_gold[working_gold["valid_time"] == target_ts].copy().reset_index(drop=True)
+        else:
+            new_month_df = _simulate_next_month_rows(working_gold, target_ts)
+            working_gold = (
+                pd.concat([working_gold, new_month_df], ignore_index=True)
+                .drop_duplicates(subset=["valid_time", "latitude", "longitude"], keep="last")
+                .sort_values(["valid_time", "latitude", "longitude"])
+                .reset_index(drop=True)
+            )
+            months_added = 1
 
     # ------------------------------------------------------------------
     # BƯỚC 2: FEATURE ENGINEERING & DATA QUALITY GATE
@@ -699,7 +1168,7 @@ def main() -> int:
     parser.add_argument(
         "--catch-up",
         action="store_true",
-        help="Tự động nối chuỗi mô phỏng từ sau tháng cuối cùng tới tháng chốt gần nhất hiện tại (chế độ simulate).",
+        help="Tự động nối chuỗi từ sau tháng cuối cùng tới tháng chốt gần nhất hiện tại (hỗ trợ cả live và simulate).",
     )
     args = parser.parse_args()
 
