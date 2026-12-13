@@ -30,6 +30,13 @@ get_structured_recommendations = _rec_mod.get_structured_recommendations
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GOLD_PARQUET_PATH = PROJECT_ROOT / "data" / "gold" / "gold_drought_features_basin_aware.parquet"
 GADM_JSON_PATH = PROJECT_ROOT / "data" / "raw" / "gadm41_VNM.json"
+ALL_REGION_LABEL = "Toàn vùng ĐBSCL (13 tỉnh thành)"
+
+
+def _render_html(raw_html: str) -> None:
+    """Loại bỏ thụt lề đầu dòng và dòng trống để CommonMark không hiểu nhầm HTML thành code block."""
+    cleaned = "\n".join(line.lstrip() for line in raw_html.splitlines() if line.strip())
+    st.markdown(cleaned, unsafe_allow_html=True)
 
 HISTORICAL_EVENTS: list[tuple[str, int, int]] = [
     ("Mới nhất (12/2025)", 2025, 12),
@@ -132,12 +139,26 @@ def _apply_historical_event(target_year: int, target_month: int) -> None:
     st.session_state["p1_reset_province"] = True
 
 
+def _on_dropdown_province_change() -> None:
+    """Callback khi người dùng đổi tỉnh ở dropdown: làm mới khóa bản đồ để xóa trạng thái chọn cũ phía client."""
+    st.session_state["p1_last_map_click"] = None
+    st.session_state["p1_map_key_version"] = int(st.session_state.get("p1_map_key_version", 0)) + 1
+
+
+def _reset_to_all_region() -> None:
+    """Callback quay về chế độ xem Toàn vùng ĐBSCL (13 tỉnh thành)."""
+    st.session_state["p1_selected_province"] = ALL_REGION_LABEL
+    st.session_state["p1_last_map_click"] = None
+    st.session_state["p1_map_key_version"] = int(st.session_state.get("p1_map_key_version", 0)) + 1
+
+
 def _build_gis_map(
     prov_month_df: pd.DataFrame,
     grid_month_df: pd.DataFrame,
     geojson_data: dict[str, Any],
     layer_name: str,
     show_grid_cells: bool,
+    selected_province: str = ALL_REGION_LABEL,
 ) -> go.Figure:
     """Xây dựng bản đồ GIS đa lớp Plotly (Choroplethmap 13 tỉnh + tùy chọn 326 ô lưới ERA5-Land)."""
     cfg = MAP_LAYERS[layer_name]
@@ -145,94 +166,131 @@ def _build_gis_map(
     fmt = cfg["fmt"]
     unit = cfg["unit"]
 
+    prov_df = prov_month_df.reset_index(drop=True)
+    is_single_prov = (
+        selected_province != ALL_REGION_LABEL
+        and selected_province in set(prov_df["province"].tolist())
+    )
+    selected_idx: int | None = None
+    if is_single_prov:
+        selected_idx = int(prov_df.index[prov_df["province"] == selected_province][0])
+
     wmo_labels = [
         f"{classify_wmo_level(v)['code']} · {classify_wmo_level(v)['label']}"
-        for v in prov_month_df["spei_3m"]
+        for v in prov_df["spei_3m"]
     ]
     custom_prov = list(
         zip(
-            prov_month_df["province"],
-            prov_month_df["zone_label"],
+            prov_df["province"],
+            prov_df["zone_label"],
             wmo_labels,
-            prov_month_df["spei_3m"],
-            prov_month_df["precip_monthly_mm"],
-            prov_month_df["temp_mean_celsius"],
-            prov_month_df["soil_moisture_surface"],
+            prov_df["spei_3m"],
+            prov_df["precip_monthly_mm"],
+            prov_df["temp_mean_celsius"],
+            prov_df["soil_moisture_surface"],
         )
     )
+
+    choropleth_kwargs: dict[str, Any] = dict(
+        geojson=geojson_data,
+        featureidkey="properties.province",
+        locations=prov_df["province"],
+        z=prov_df[metric_col],
+        colorscale=cfg["colorscale"],
+        zmin=cfg["zmin"],
+        zmax=cfg["zmax"],
+        marker=dict(opacity=0.86, line=dict(width=1.4, color="#ffffff")),
+        customdata=custom_prov,
+        hovertemplate=(
+            "<b>%{customdata[0]}</b> (%{customdata[1]})<br>"
+            "Cấp độ WMO: <b>%{customdata[2]}</b><br>"
+            f"{layer_name}: <b>%{{z:{fmt}}}{unit}</b><br>"
+            "SPEI-3m: %{customdata[3]:+.2f} · Mưa: %{customdata[4]:.1f} mm<br>"
+            "Nhiệt độ: %{customdata[5]:.1f} °C · SWVL1: %{customdata[6]:.3f}"
+            "<extra></extra>"
+        ),
+        colorbar=dict(
+            title=dict(text=cfg["colorbar_title"], font=dict(size=11)),
+            thickness=13,
+            len=0.72,
+            x=0.985,
+            xanchor="right",
+            bgcolor="rgba(255,255,255,0.85)",
+            bordercolor="#e2e8f0",
+            borderwidth=1,
+        ),
+        name="13 tỉnh ĐBSCL",
+    )
+    if selected_idx is not None:
+        choropleth_kwargs["selectedpoints"] = [selected_idx]
+        choropleth_kwargs["selected"] = dict(marker=dict(opacity=0.95))
+        choropleth_kwargs["unselected"] = dict(marker=dict(opacity=0.25))
 
     fig = go.Figure()
-    fig.add_trace(
-        go.Choroplethmap(
-            geojson=geojson_data,
-            featureidkey="properties.province",
-            locations=prov_month_df["province"],
-            z=prov_month_df[metric_col],
-            colorscale=cfg["colorscale"],
-            zmin=cfg["zmin"],
-            zmax=cfg["zmax"],
-            marker=dict(opacity=0.84, line=dict(width=1.4, color="#ffffff")),
-            customdata=custom_prov,
-            hovertemplate=(
-                "<b>%{customdata[0]}</b> (%{customdata[1]})<br>"
-                "Cấp độ WMO: <b>%{customdata[2]}</b><br>"
-                f"{layer_name}: <b>%{{z:{fmt}}}{unit}</b><br>"
-                "SPEI-3m: %{customdata[3]:+.2f} · Mưa: %{customdata[4]:.1f} mm<br>"
-                "Nhiệt độ: %{customdata[5]:.1f} °C · SWVL1: %{customdata[6]:.3f}"
-                "<extra></extra>"
-            ),
-            colorbar=dict(
-                title=dict(text=cfg["colorbar_title"], font=dict(size=11)),
-                thickness=13,
-                len=0.72,
-                x=0.985,
-                xanchor="right",
-                bgcolor="rgba(255,255,255,0.85)",
-                bordercolor="#e2e8f0",
-                borderwidth=1,
-            ),
-            name="13 tỉnh ĐBSCL",
+    fig.add_trace(go.Choroplethmap(**choropleth_kwargs))
+
+    # Vẽ thêm đường viền đậm nổi bật quanh tỉnh đang được chọn
+    if is_single_prov:
+        fig.add_trace(
+            go.Choroplethmap(
+                geojson=geojson_data,
+                featureidkey="properties.province",
+                locations=[selected_province],
+                z=[0.0],
+                colorscale=[[0.0, "rgba(0,0,0,0)"], [1.0, "rgba(0,0,0,0)"]],
+                zmin=0.0,
+                zmax=1.0,
+                showscale=False,
+                marker=dict(opacity=1.0, line=dict(width=3.2, color="#0f172a")),
+                hoverinfo="skip",
+                name="Viền tỉnh đang chọn",
+            )
         )
-    )
 
     if show_grid_cells and not grid_month_df.empty:
-        grid_zones = grid_month_df["is_coastal_zone"].map({1: "Ven biển", 0: "Nội địa"})
+        grid_df_plot = grid_month_df.reset_index(drop=True)
+        grid_zones = grid_df_plot["is_coastal_zone"].map({1: "Ven biển", 0: "Nội địa"})
         custom_grid = list(
             zip(
-                grid_month_df["province"],
+                grid_df_plot["province"],
                 grid_zones,
-                grid_month_df["spei_3m"],
-                grid_month_df["precip_monthly_mm"],
-                grid_month_df["soil_moisture_surface"],
-                grid_month_df["temp_mean_celsius"],
+                grid_df_plot["spei_3m"],
+                grid_df_plot["precip_monthly_mm"],
+                grid_df_plot["soil_moisture_surface"],
+                grid_df_plot["temp_mean_celsius"],
             )
         )
-        fig.add_trace(
-            go.Scattermap(
-                lat=grid_month_df["latitude"],
-                lon=grid_month_df["longitude"],
-                mode="markers",
-                marker=dict(
-                    size=7.5,
-                    color=grid_month_df[metric_col],
-                    colorscale=cfg["colorscale"],
-                    cmin=cfg["zmin"],
-                    cmax=cfg["zmax"],
-                    opacity=0.92,
-                    showscale=False,
-                ),
-                customdata=custom_grid,
-                hovertemplate=(
-                    "<b>Ô lưới ERA5-Land</b> (%{lat:.2f}°N, %{lon:.2f}°E)<br>"
-                    "Tỉnh: <b>%{customdata[0]}</b> · %{customdata[1]}<br>"
-                    "SPEI-3m: <b>%{customdata[2]:+.2f}</b><br>"
-                    "Lượng mưa: %{customdata[3]:.1f} mm · SWVL1: %{customdata[4]:.3f}<br>"
-                    "Nhiệt độ: %{customdata[5]:.1f} °C"
-                    "<extra></extra>"
-                ),
-                name="326 ô lưới ERA5-Land",
-            )
+        scatter_kwargs: dict[str, Any] = dict(
+            lat=grid_df_plot["latitude"],
+            lon=grid_df_plot["longitude"],
+            mode="markers",
+            marker=dict(
+                size=7.5,
+                color=grid_df_plot[metric_col],
+                colorscale=cfg["colorscale"],
+                cmin=cfg["zmin"],
+                cmax=cfg["zmax"],
+                opacity=0.92,
+                showscale=False,
+            ),
+            customdata=custom_grid,
+            hovertemplate=(
+                "<b>Ô lưới ERA5-Land</b> (%{lat:.2f}°N, %{lon:.2f}°E)<br>"
+                "Tỉnh: <b>%{customdata[0]}</b> · %{customdata[1]}<br>"
+                "SPEI-3m: <b>%{customdata[2]:+.2f}</b><br>"
+                "Lượng mưa: %{customdata[3]:.1f} mm · SWVL1: %{customdata[4]:.3f}<br>"
+                "Nhiệt độ: %{customdata[5]:.1f} °C"
+                "<extra></extra>"
+            ),
+            name="326 ô lưới ERA5-Land",
         )
+        if is_single_prov:
+            sel_grid_indices = grid_df_plot.index[grid_df_plot["province"] == selected_province].tolist()
+            if sel_grid_indices:
+                scatter_kwargs["selectedpoints"] = sel_grid_indices
+                scatter_kwargs["selected"] = dict(marker=dict(opacity=0.95))
+                scatter_kwargs["unselected"] = dict(marker=dict(opacity=0.22))
+        fig.add_trace(go.Scattermap(**scatter_kwargs))
 
     fig.update_layout(
         map=dict(
@@ -556,21 +614,27 @@ st.markdown("<div style='margin-top:0.85rem;'></div>", unsafe_allow_html=True)
 
 
 # ==============================================================================
-# 3. BỐ CỤC 2 CỘT CHÍNH (6.2 : 3.8) — BẢN ĐỒ GIS & CHI TIẾT TỈNH
+# 3. BỐ CỤC 2 CỘT CHÍNH (6.2 : 3.8) — BẢN ĐỒ GIS & CHI TIẾT TỈNH / TOÀN VÙNG
 # ==============================================================================
-# Đồng bộ tỉnh mặc định (tỉnh khô hạn nhất tháng) khi đổi mốc thời gian
 period_key = (int(selected_year), int(selected_month))
-driest_province = str(prov_month_df["province"].iloc[0])
 all_provinces_sorted = sorted(prov_month_df["province"].tolist())
+dropdown_options = [ALL_REGION_LABEL] + all_provinces_sorted
+
+if "p1_map_key_version" not in st.session_state:
+    st.session_state["p1_map_key_version"] = 0
 
 if (
     st.session_state.get("p1_last_period") != period_key
     or st.session_state.pop("p1_reset_province", False)
-    or st.session_state.get("p1_selected_province") not in all_provinces_sorted
+    or st.session_state.get("p1_selected_province") not in dropdown_options
 ):
     st.session_state["p1_last_period"] = period_key
-    st.session_state["p1_selected_province"] = driest_province
+    if st.session_state.get("p1_selected_province") not in dropdown_options:
+        st.session_state["p1_selected_province"] = ALL_REGION_LABEL
     st.session_state["p1_last_map_click"] = None
+    st.session_state["p1_map_key_version"] = int(st.session_state.get("p1_map_key_version", 0)) + 1
+
+current_selection = str(st.session_state["p1_selected_province"])
 
 map_col, detail_col = st.columns([6.2, 3.8], gap="medium")
 
@@ -600,101 +664,157 @@ with map_col:
             geojson_data=geojson_data,
             layer_name=selected_layer,
             show_grid_cells=show_grid_cells,
+            selected_province=current_selection,
         )
+        map_key = f"p1_gis_map_v{st.session_state['p1_map_key_version']}"
         map_event = st.plotly_chart(
             gis_fig,
             width="stretch",
-            key="p1_gis_map",
+            key=map_key,
             on_select="rerun",
             selection_mode="points",
             config={"scrollZoom": True, "displaylogo": False},
             alt=f"Bản đồ GIS {selected_layer} 13 tỉnh ĐBSCL kỳ {selected_month:02d}/{selected_year}",
         )
 
-        # Cập nhật đồng bộ 2 chiều khi click trực tiếp lên tỉnh/ô lưới trên bản đồ
+        # Đồng bộ 2 chiều: click lên tỉnh / ô lưới trên bản đồ -> cập nhật dropdown & làm nổi bật tỉnh
         clicked_prov, click_sig = _extract_clicked_province(map_event, set(all_provinces_sorted))
         if clicked_prov and click_sig != st.session_state.get("p1_last_map_click"):
             st.session_state["p1_last_map_click"] = click_sig
-            st.session_state["p1_selected_province"] = clicked_prov
+            if st.session_state.get("p1_selected_province") != clicked_prov:
+                st.session_state["p1_selected_province"] = clicked_prov
+                st.rerun()
 
         st.caption(
-            "💡 Nhấp trực tiếp vào một tỉnh hoặc ô lưới ERA5-Land trên bản đồ để xem hồ sơ khí tượng, "
-            "xu hướng 24 tháng và khuyến nghị ứng phó ở bảng bên phải."
+            "💡 Nhấp trực tiếp vào một tỉnh hoặc ô lưới ERA5-Land trên bản đồ để xem chi tiết bên phải, "
+            "hoặc chọn \"Toàn vùng ĐBSCL (13 tỉnh thành)\" để xem sáng đều toàn bản đồ."
         )
 
 with detail_col:
     with st.container(border=True):
-        selected_province = st.selectbox(
-            "Tỉnh / Thành phố phân tích chi tiết",
-            options=all_provinces_sorted,
-            key="p1_selected_province",
-        )
+        dd_col, reset_col = st.columns([3.1, 1.35], vertical_alignment="bottom")
+        with dd_col:
+            selected_province = st.selectbox(
+                "Tỉnh / Thành phố phân tích chi tiết",
+                options=dropdown_options,
+                key="p1_selected_province",
+                on_change=_on_dropdown_province_change,
+            )
+        with reset_col:
+            st.button(
+                "Xem cả 13 tỉnh",
+                key="p1_btn_all_region",
+                width="stretch",
+                disabled=(selected_province == ALL_REGION_LABEL),
+                on_click=_reset_to_all_region,
+            )
 
-        prov_row = prov_month_df[prov_month_df["province"] == selected_province].iloc[0]
-        prov_spei = float(prov_row["spei_3m"])
-        prov_precip = float(prov_row["precip_monthly_mm"])
-        prov_temp = float(prov_row["temp_mean_celsius"])
-        prov_swvl1 = float(prov_row["soil_moisture_surface"])
-        prov_swvl_root = float(prov_row["soil_moisture_rootzone"])
-        is_coastal = int(prov_row["is_coastal_zone"]) == 1
-        zone_text = "Ven biển" if is_coastal else "Nội địa"
-        zone_bg = "#fff0f5" if is_coastal else "#e0f2fe"
-        zone_fg = "#9d174d" if is_coastal else "#0369a1"
-        zone_bd = "#fbcfe8" if is_coastal else "#bae6fd"
+        is_all_region = selected_province == ALL_REGION_LABEL
 
-        wmo_badge_html = render_wmo_badge(prov_spei, show_value=True, inline=True)
-        st.markdown(
+        if is_all_region:
+            # Chế độ Toàn vùng ĐBSCL (13 tỉnh thành)
+            disp_spei = float(grid_month_df["spei_3m"].mean())
+            disp_precip = float(grid_month_df["precip_monthly_mm"].mean())
+            disp_temp = float(grid_month_df["temp_mean_celsius"].mean())
+            disp_swvl1 = float(grid_month_df["soil_moisture_surface"].mean())
+            disp_swvl_root = float(grid_month_df["soil_moisture_rootzone"].mean())
+            zone_text = "7 Ven biển · 6 Nội địa"
+            zone_bg, zone_fg, zone_bd = "#ecfdf5", "#0f766e", "#a7f3d0"
+            drought_note_html = (
+                f"<span style='font-size:12px; font-weight:700; color:#b45309; margin-left:0.45rem;'>"
+                f"({drought_cnt}/13 tỉnh đang hạn vừa trở lên)</span>"
+                if drought_cnt > 0
+                else "<span style='font-size:12px; font-weight:600; color:#15803d; margin-left:0.45rem;'>"
+                "(Chưa có tỉnh nào hạn vừa trở lên)</span>"
+            )
+            profile_icon = "🗺️"
+            rec_target = "Toàn vùng ĐBSCL"
+        else:
+            prov_row = prov_month_df[prov_month_df["province"] == selected_province].iloc[0]
+            disp_spei = float(prov_row["spei_3m"])
+            disp_precip = float(prov_row["precip_monthly_mm"])
+            disp_temp = float(prov_row["temp_mean_celsius"])
+            disp_swvl1 = float(prov_row["soil_moisture_surface"])
+            disp_swvl_root = float(prov_row["soil_moisture_rootzone"])
+            is_coastal = int(prov_row["is_coastal_zone"]) == 1
+            zone_text = "Ven biển" if is_coastal else "Nội địa"
+            zone_bg = "#fff0f5" if is_coastal else "#e0f2fe"
+            zone_fg = "#9d174d" if is_coastal else "#0369a1"
+            zone_bd = "#fbcfe8" if is_coastal else "#bae6fd"
+            drought_note_html = ""
+            profile_icon = "📍"
+            rec_target = selected_province
+
+        wmo_badge_html = render_wmo_badge(disp_spei, show_value=True, inline=True)
+        _render_html(
             f"""
             <div class="dl-profile-card">
                 <div class="dl-profile-head">
-                    <div class="dl-profile-name">📍 {html.escape(selected_province)}</div>
+                    <div class="dl-profile-name">{profile_icon} {html.escape(selected_province)}</div>
                     <span class="dl-zone-pill" style="background:{zone_bg}; color:{zone_fg}; border:1px solid {zone_bd};">
                         {zone_text}
                     </span>
                 </div>
-                <div style="margin-bottom:0.45rem;">{wmo_badge_html}</div>
+                <div style="margin-bottom:0.45rem; display:flex; flex-wrap:wrap; align-items:center;">
+                    {wmo_badge_html}{drought_note_html}
+                </div>
                 <div class="dl-mini-grid">
                     <div class="dl-mini-stat">
-                        <div class="dl-mini-stat-label">SPEI-3m</div>
-                        <div class="dl-mini-stat-val">{prov_spei:+.2f}</div>
+                        <div class="dl-mini-stat-label">SPEI-3m {'TB vùng' if is_all_region else ''}</div>
+                        <div class="dl-mini-stat-val">{disp_spei:+.2f}</div>
                     </div>
                     <div class="dl-mini-stat">
                         <div class="dl-mini-stat-label">Lượng mưa tháng</div>
-                        <div class="dl-mini-stat-val">{prov_precip:.1f} mm</div>
+                        <div class="dl-mini-stat-val">{disp_precip:.1f} mm</div>
                     </div>
                     <div class="dl-mini-stat">
                         <div class="dl-mini-stat-label">Nhiệt độ TB</div>
-                        <div class="dl-mini-stat-val">{prov_temp:.1f} °C</div>
+                        <div class="dl-mini-stat-val">{disp_temp:.1f} °C</div>
                     </div>
                     <div class="dl-mini-stat">
                         <div class="dl-mini-stat-label">Ẩm đất (Mặt / Rễ)</div>
-                        <div class="dl-mini-stat-val">{prov_swvl1:.2f} / {prov_swvl_root:.2f}</div>
+                        <div class="dl-mini-stat-val">{disp_swvl1:.2f} / {disp_swvl_root:.2f}</div>
                     </div>
                 </div>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
-        # Biểu đồ xu hướng 24 tháng gần nhất của tỉnh đang chọn
+        # Biểu đồ xu hướng SPEI-3m 24 tháng gần nhất (Toàn vùng hoặc tỉnh đang chọn)
         start_24m = selected_time - pd.DateOffset(months=23)
-        prov_24m_df = prov_monthly_df[
-            (prov_monthly_df["province"] == selected_province)
-            & (prov_monthly_df["valid_time"] >= start_24m)
-            & (prov_monthly_df["valid_time"] <= selected_time)
-        ].sort_values("valid_time")
+        if is_all_region:
+            trend_24m_df = (
+                prov_monthly_df[
+                    (prov_monthly_df["valid_time"] >= start_24m)
+                    & (prov_monthly_df["valid_time"] <= selected_time)
+                ]
+                .groupby("valid_time", as_index=False)["spei_3m"]
+                .mean()
+                .sort_values("valid_time")
+            )
+        else:
+            trend_24m_df = prov_monthly_df[
+                (prov_monthly_df["province"] == selected_province)
+                & (prov_monthly_df["valid_time"] >= start_24m)
+                & (prov_monthly_df["valid_time"] <= selected_time)
+            ].sort_values("valid_time")
 
-        trend_fig = _build_province_24m_trend(prov_24m_df, selected_province, selected_time)
+        trend_fig = _build_province_24m_trend(trend_24m_df, selected_province, selected_time)
         st.plotly_chart(
             trend_fig,
             width="stretch",
             config={"displayModeBar": False},
-            alt=f"Biểu đồ xu hướng SPEI-3m 24 tháng gần nhất của tỉnh {selected_province}",
+            alt=f"Biểu đồ xu hướng SPEI-3m 24 tháng gần nhất — {selected_province}",
         )
 
         # Khối Khuyến nghị Hành động Nông nghiệp & Thủy lợi theo 3 tab
-        rec = get_structured_recommendations(prov_spei, selected_province)
-        st.markdown("**Khuyến nghị ứng phó nông nghiệp & thủy lợi**")
+        rec = get_structured_recommendations(disp_spei, rec_target)
+        rec_heading = (
+            "**Khuyến nghị ứng phó chung toàn vùng ĐBSCL**"
+            if is_all_region
+            else "**Khuyến nghị ứng phó nông nghiệp & thủy lợi**"
+        )
+        st.markdown(rec_heading)
         tab_rice, tab_fruit, tab_water = st.tabs(
             ["Lúa & Hoa màu", "Cây ăn trái", "Thủy lợi & Ngăn mặn"]
         )
