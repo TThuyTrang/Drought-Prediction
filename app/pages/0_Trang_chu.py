@@ -289,49 +289,48 @@ with p_bar_r:
         label_visibility="collapsed",
     )
 
-# Thanh tóm tắt 3 bước hoạt động + Expander giải thích nhanh
+# Thanh 3 lợi ích thân thiện cho bà con + Expander hướng dẫn xem nhanh 30 giây
 _render_html(
     f"""
     <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:0.7rem; margin:0.45rem 0 0.55rem 0;">
         <div style="background:linear-gradient(135deg,#f0fdf4 0%,#ffffff 100%); border:1px solid rgba(15,118,110,0.16);
                     border-radius:12px; padding:0.72rem 0.9rem; box-shadow:0 2px 10px rgba(15,23,42,0.04);">
             <div style="font-size:12px; font-weight:800; color:#0f766e; text-transform:uppercase; letter-spacing:0.03em;">
-                Bước 1 · Chốt vệ tinh tròn tháng
+                BIẾT SỚM NGUY CƠ HẠN TRƯỚC 1 THÁNG
             </div>
             <div style="font-size:13.5px; color:#334155; margin-top:0.22rem; line-height:1.45;">
-                Tổng hợp mưa, nhiệt độ, độ ẩm đất ĐBSCL &amp; thượng nguồn Mê Kông (chốt <b>{html.escape(obs_month_full)}</b>, cập nhật ngày 5–7 hằng tháng).
+                Xem trước tình hình khô hạn <b>{html.escape(fc_month_full)}</b> tại đúng tỉnh của bà con để chủ động phòng tránh, không bị bất ngờ.
             </div>
         </div>
         <div style="background:linear-gradient(135deg,#ecfeff 0%,#ffffff 100%); border:1px solid rgba(3,105,161,0.18);
                     border-radius:12px; padding:0.72rem 0.9rem; box-shadow:0 2px 10px rgba(15,23,42,0.04);">
             <div style="font-size:12px; font-weight:800; color:#0369a1; text-transform:uppercase; letter-spacing:0.03em;">
-                Bước 2 · AI dự báo hạn tháng tới
+                LỜI KHUYÊN RIÊNG CHO TỪNG MÔ HÌNH
             </div>
             <div style="font-size:13.5px; color:#334155; margin-top:0.22rem; line-height:1.45;">
-                Mô hình <i>Basin-Aware v2</i> phân tích độ trễ dòng chảy thượng nguồn &amp; ENSO để dự báo nguy cơ hạn cho <b>{html.escape(fc_month_full)}</b>.
+                Gợi ý cụ thể lịch trữ nước ngọt, đo độ mặn và xuống giống phù hợp cho <b>Lúa, Cây ăn trái và Tôm – lúa</b>.
             </div>
         </div>
         <div style="background:linear-gradient(135deg,#f0fdfa 0%,#ffffff 100%); border:1px solid rgba(13,148,136,0.16);
                     border-radius:12px; padding:0.72rem 0.9rem; box-shadow:0 2px 10px rgba(15,23,42,0.04);">
             <div style="font-size:12px; font-weight:800; color:#0d9488; text-transform:uppercase; letter-spacing:0.03em;">
-                Bước 3 · Khuyến nghị canh tác sớm
+                MIỄN PHÍ · CẬP NHẬT ĐỀU HẰNG THÁNG
             </div>
             <div style="font-size:13.5px; color:#334155; margin-top:0.22rem; line-height:1.45;">
-                Gợi ý lịch trữ nước ngọt, đo mặn và xuống giống phù hợp từng tỉnh &amp; mô hình (Lúa, Cây ăn trái, Tôm – lúa).
+                Bản tin mới tự động cập nhật đầu mỗi tháng, xem nhanh ngay trên điện thoại mà không cần đăng nhập.
             </div>
         </div>
     </div>
     """
 )
-with st.expander(
-    f"ℹ️ Hệ thống này hoạt động thế nào? (Vì sao đang {fc_month_full.lower()} nhưng quan trắc chốt {obs_month_full.lower()}?)",
-    expanded=False,
-):
+with st.expander("💡 Hướng dẫn xem nhanh bản tin (Chỉ mất 30 giây)", expanded=False):
     st.markdown(
         f"""
-        - **Quan trắc chốt tháng ({obs_month_full})**: Dữ liệu vệ tinh châu Âu **ERA5-Land** và chỉ số **ENSO (NOAA)** tổng hợp đủ 30 ngày của tháng trước rồi công bố chính thức vào ngày **5–7 hằng tháng**. Vì vậy ở thời điểm hiện tại, kỳ quan trắc tròn tháng mới nhất là **{obs_month_full}**.
-        - **Dự báo AI ({fc_month_full})**: Từ dữ liệu chốt **{obs_month_full}** kết hợp độ trễ dòng chảy 1–3 tháng từ thượng nguồn Mê Kông, bộ 3 mô hình AI (*XGBoost v2 + Random Forest v2 + LSTM v2*) tính toán trước chỉ số **SPEI-3m** cho **{fc_month_full}** trên toàn bộ 326 ô lưới ĐBSCL.
-        - **Cách đọc nhanh**: Chỉ số `SPEI-3m ≥ 0` là đủ nước / ẩm; từ `-0.5` đến `-1.0` là hơi khô (D1); dưới `-1.0` là bắt đầu hạn hán (D2–D4) cần chủ động trữ nước ngọt.
+        - **Bước 1 — Chọn tỉnh của bà con** ở thanh chọn phía trên để xem ngay tình hình địa phương.
+        - **Bước 2 — Nhìn màu cảnh báo:** 🟢 **Xanh (An toàn):** đủ nước, canh tác bình thường · 🟡 **Vàng (Hơi khô):** theo dõi sát nguồn nước · 🟠🔴 **Cam / Đỏ (Hạn hán):** chủ động trữ nước ngọt sớm.
+        - **Bước 3 — Xem khuyến nghị canh tác:** Kéo xuống dưới để xem việc cần làm cho ruộng lúa, vườn cây hoặc ao tôm.
+
+        *Nguồn số liệu: Dự báo **{fc_month_full}** được AI phân tích tự động từ dữ liệu thời tiết và dòng chảy Mê Kông trọn **{obs_month_full}** (cập nhật định kỳ ngày 5–7 hằng tháng).*
         """
     )
 
