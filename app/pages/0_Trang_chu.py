@@ -33,9 +33,9 @@ from drought_prediction.database import db_manager as _db_mod
 
 if not hasattr(_rec_mod, "get_farmer_advisory") or "Trữ nước sinh hoạt" not in getattr(_rec_mod, "FARMING_TYPES", []):
     _rec_mod = importlib.reload(_rec_mod)
-if not hasattr(_home_mod, "get_all_13_provinces_grid_data") or not hasattr(_home_mod, "get_dynamic_bulletin_periods"):
+if not hasattr(_home_mod, "get_all_13_provinces_grid_data") or not hasattr(_home_mod, "load_latest_ai_forecast_summary"):
     _home_mod = importlib.reload(_home_mod)
-if not hasattr(_cal_news_mod, "get_vietnam_calendar_info") or not hasattr(_cal_news_mod, "fetch_mekong_weather_news"):
+if not hasattr(_cal_news_mod, "get_vietnam_calendar_info") or not hasattr(_cal_news_mod, "EXCLUDED_NEWS_KEYWORDS"):
     _cal_news_mod = importlib.reload(_cal_news_mod)
 if not hasattr(_db_mod, "register_farmer_subscription"):
     _db_mod = importlib.reload(_db_mod)
@@ -47,9 +47,13 @@ get_farmer_advisory = _rec_mod.get_farmer_advisory
 BULLETIN_PERIODS = _home_mod.BULLETIN_PERIODS
 get_dynamic_bulletin_periods = _home_mod.get_dynamic_bulletin_periods
 build_upstream_enso_narrative = _home_mod.build_upstream_enso_narrative
+describe_soil_moisture_status = _home_mod.describe_soil_moisture_status
+get_all_13_provinces_forecast_grid_data = _home_mod.get_all_13_provinces_forecast_grid_data
 get_all_13_provinces_grid_data = _home_mod.get_all_13_provinces_grid_data
+get_province_ai_forecast = _home_mod.get_province_ai_forecast
 get_province_recent_trend = _home_mod.get_province_recent_trend
 get_province_snapshot = _home_mod.get_province_snapshot
+load_latest_ai_forecast_summary = _home_mod.load_latest_ai_forecast_summary
 load_province_monthly_summary = _home_mod.load_province_monthly_summary
 
 get_vietnam_calendar_info = _cal_news_mod.get_vietnam_calendar_info
@@ -62,6 +66,7 @@ has_permission = _db_mod.has_permission
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GOLD_PARQUET_PATH = PROJECT_ROOT / "data" / "gold" / "gold_drought_features_basin_aware.parquet"
+FORECAST_PARQUET_PATH = PROJECT_ROOT / "data" / "gold" / "drought_forecasting" / "latest_automated_forecast.parquet"
 DB_PATH = PROJECT_ROOT / "data" / "drought_app.db"
 
 CONTACT_CHANNELS: list[str] = ["Zalo", "Điện thoại/SMS", "Email", "Khác"]
@@ -77,9 +82,44 @@ def _get_cached_province_monthly(parquet_path: str) -> pd.DataFrame:
     return load_province_monthly_summary(parquet_path)
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _get_cached_ai_forecast(forecast_path: str) -> dict[str, Any]:
+    return load_latest_ai_forecast_summary(forecast_path)
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def _get_cached_mekong_news() -> tuple[list[dict[str, str]], bool]:
     return fetch_mekong_weather_news(max_items=6, timeout=3.5)
+
+
+def _render_html(raw_html: str) -> None:
+    """Loại bỏ thụt lề đầu dòng và dòng trống để CommonMark không hiểu nhầm HTML thành code block."""
+    cleaned = "\n".join(line.lstrip() for line in raw_html.splitlines() if line.strip())
+    st.markdown(cleaned, unsafe_allow_html=True)
+
+
+def _render_spei_gauge_html(spei_val: float | None, compact: bool = False) -> str:
+    """Vẽ thanh chia mức độ SPEI-3m trực quan (-2.5 Khô hạn nặng -> 0 Bình thường -> +2.0 Ẩm ướt)."""
+    if spei_val is None:
+        return ""
+    clamped = max(-2.5, min(2.0, float(spei_val)))
+    pct = ((clamped - (-2.5)) / (2.0 - (-2.5))) * 100.0
+    bar_h = "7px" if compact else "9px"
+    dot_s = "13px" if compact else "15px"
+    lbl_fs = "10.5px" if compact else "11.5px"
+    return (
+        f'<div style="margin-top:0.35rem;">'
+        f'<div style="position:relative; height:{bar_h}; border-radius:999px; '
+        f'background:linear-gradient(90deg, #dc2626 0%, #f97316 24%, #facc15 44%, #34d399 62%, #0284c7 100%);">'
+        f'<div style="position:absolute; left:{pct:.1f}%; top:50%; transform:translate(-50%,-50%); '
+        f'width:{dot_s}; height:{dot_s}; border-radius:50%; background:#0f172a; '
+        f'border:2.5px solid #ffffff; box-shadow:0 1px 4px rgba(15,23,42,0.35);"></div>'
+        f'</div>'
+        f'<div style="display:flex; justify-content:space-between; font-size:{lbl_fs}; color:#64748b; margin-top:0.2rem;">'
+        f'<span>-2.5 Khô hạn nặng</span><span>0 Bình thường</span><span>+2.0 Ẩm ướt</span>'
+        f'</div>'
+        f'</div>'
+    )
 
 
 def _select_province(province_name: str) -> None:
@@ -217,17 +257,22 @@ if "selected_farming_type" not in st.session_state or st.session_state["selected
     st.session_state["selected_farming_type"] = FARMING_TYPES[0]
 
 prov_monthly = _get_cached_province_monthly(str(GOLD_PARQUET_PATH))
+ai_forecast_summary = _get_cached_ai_forecast(str(FORECAST_PARQUET_PATH))
+fc_month_short = ai_forecast_summary.get("forecast_month_label", "T12/2026")
+fc_month_full = ai_forecast_summary.get("forecast_month_full", "Tháng 12/2026")
+obs_month_short = ai_forecast_summary.get("base_month_label", "T11/2026")
+obs_month_full = ai_forecast_summary.get("base_month_full", "Tháng 11/2026")
 
 
 # ==============================================================================
-# 1. THANH CHỌN MỐC DỮ LIỆU & ĐỊA PHƯƠNG HIỂN THỊ (ĐỒNG BỘ VỚI TOP NAVBAR)
+# 1. THANH CHỌN MỐC DỮ LIỆU & KHỐI GIỚI THIỆU 3 BƯỚC HOẠT ĐỘNG AI
 # ==============================================================================
 p_bar_l, p_bar_r = st.columns([2.2, 1.8], vertical_alignment="center")
 with p_bar_l:
     st.markdown(
         f"<div style='font-size:15px; color:#334155;'>"
-        f"Đang xem bản tin thời tiết &amp; hạn hán tại <b>{html.escape(st.session_state['selected_province'])}</b> "
-        f"(có thể đổi tỉnh nhanh trên thanh trên hoặc nhấn trực tiếp vào lưới 13 tỉnh bên dưới)."
+        f"Đang xem bản tin <b>Dự báo AI ({html.escape(fc_month_short)}) &amp; Quan trắc ({html.escape(obs_month_short)})</b> "
+        f"tại <b>{html.escape(st.session_state['selected_province'])}</b>."
         f"</div>",
         unsafe_allow_html=True,
     )
@@ -237,16 +282,62 @@ with p_bar_r:
     if st.session_state.get("home_period_select") not in period_labels:
         st.session_state["home_period_select"] = period_labels[0]
     sel_period_label = st.selectbox(
-        "Mốc dữ liệu hiển thị",
+        "Mốc dữ liệu quan trắc hiển thị",
         options=period_labels,
         index=0,
         key="home_period_select",
         label_visibility="collapsed",
     )
 
+# Thanh tóm tắt 3 bước hoạt động + Expander giải thích nhanh
+_render_html(
+    f"""
+    <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:0.7rem; margin:0.45rem 0 0.55rem 0;">
+        <div style="background:linear-gradient(135deg,#f0fdf4 0%,#ffffff 100%); border:1px solid rgba(15,118,110,0.16);
+                    border-radius:12px; padding:0.72rem 0.9rem; box-shadow:0 2px 10px rgba(15,23,42,0.04);">
+            <div style="font-size:12px; font-weight:800; color:#0f766e; text-transform:uppercase; letter-spacing:0.03em;">
+                Bước 1 · Chốt vệ tinh tròn tháng
+            </div>
+            <div style="font-size:13.5px; color:#334155; margin-top:0.22rem; line-height:1.45;">
+                Tổng hợp mưa, nhiệt độ, độ ẩm đất ĐBSCL &amp; thượng nguồn Mê Kông (chốt <b>{html.escape(obs_month_full)}</b>, cập nhật ngày 5–7 hằng tháng).
+            </div>
+        </div>
+        <div style="background:linear-gradient(135deg,#ecfeff 0%,#ffffff 100%); border:1px solid rgba(3,105,161,0.18);
+                    border-radius:12px; padding:0.72rem 0.9rem; box-shadow:0 2px 10px rgba(15,23,42,0.04);">
+            <div style="font-size:12px; font-weight:800; color:#0369a1; text-transform:uppercase; letter-spacing:0.03em;">
+                Bước 2 · AI dự báo hạn tháng tới
+            </div>
+            <div style="font-size:13.5px; color:#334155; margin-top:0.22rem; line-height:1.45;">
+                Mô hình <i>Basin-Aware v2</i> phân tích độ trễ dòng chảy thượng nguồn &amp; ENSO để dự báo nguy cơ hạn cho <b>{html.escape(fc_month_full)}</b>.
+            </div>
+        </div>
+        <div style="background:linear-gradient(135deg,#f0fdfa 0%,#ffffff 100%); border:1px solid rgba(13,148,136,0.16);
+                    border-radius:12px; padding:0.72rem 0.9rem; box-shadow:0 2px 10px rgba(15,23,42,0.04);">
+            <div style="font-size:12px; font-weight:800; color:#0d9488; text-transform:uppercase; letter-spacing:0.03em;">
+                Bước 3 · Khuyến nghị canh tác sớm
+            </div>
+            <div style="font-size:13.5px; color:#334155; margin-top:0.22rem; line-height:1.45;">
+                Gợi ý lịch trữ nước ngọt, đo mặn và xuống giống phù hợp từng tỉnh &amp; mô hình (Lúa, Cây ăn trái, Tôm – lúa).
+            </div>
+        </div>
+    </div>
+    """
+)
+with st.expander(
+    f"ℹ️ Hệ thống này hoạt động thế nào? (Vì sao đang {fc_month_full.lower()} nhưng quan trắc chốt {obs_month_full.lower()}?)",
+    expanded=False,
+):
+    st.markdown(
+        f"""
+        - **Quan trắc chốt tháng ({obs_month_full})**: Dữ liệu vệ tinh châu Âu **ERA5-Land** và chỉ số **ENSO (NOAA)** tổng hợp đủ 30 ngày của tháng trước rồi công bố chính thức vào ngày **5–7 hằng tháng**. Vì vậy ở thời điểm hiện tại, kỳ quan trắc tròn tháng mới nhất là **{obs_month_full}**.
+        - **Dự báo AI ({fc_month_full})**: Từ dữ liệu chốt **{obs_month_full}** kết hợp độ trễ dòng chảy 1–3 tháng từ thượng nguồn Mê Kông, bộ 3 mô hình AI (*XGBoost v2 + Random Forest v2 + LSTM v2*) tính toán trước chỉ số **SPEI-3m** cho **{fc_month_full}** trên toàn bộ 326 ô lưới ĐBSCL.
+        - **Cách đọc nhanh**: Chỉ số `SPEI-3m ≥ 0` là đủ nước / ẩm; từ `-0.5` đến `-1.0` là hơi khô (D1); dưới `-1.0` là bắt đầu hạn hán (D2–D4) cần chủ động trữ nước ngọt.
+        """
+    )
+
 
 # ==============================================================================
-# 2. HERO WEATHER & DROUGHT CARD (TRÁI: THỜI TIẾT & HẠN · PHẢI: XU HƯỚNG & ENSO)
+# 2. THẺ NỔI BẬT DỰ BÁO HẠN HÁN AI (ABOVE THE FOLD) & QUAN TRẮC ĐẦU VÀO
 # ==============================================================================
 selected_province = st.session_state["selected_province"]
 period_meta = next(p for p in dynamic_periods if p["label"] == sel_period_label)
@@ -264,12 +355,90 @@ snapshot = get_province_snapshot(
 )
 trend_df = get_province_recent_trend(prov_monthly, selected_province, sel_year, sel_month, window_months=12)
 climate_sig = build_upstream_enso_narrative(snapshot, trend_df)
+ai_prov_fc = get_province_ai_forecast(ai_forecast_summary, selected_province)
 
+# --- 2A. THẺ CHÍNH NỔI BẬT: DỰ BÁO HẠN HÁN AI THÁNG TỚI ---
+if ai_forecast_summary.get("has_forecast") and ai_prov_fc.get("has_data"):
+    fc_spei = ai_prov_fc["pred_spei_3m"]
+    fc_wmo = classify_wmo_level(fc_spei)
+    fc_dot_emoji = "🟢" if fc_wmo["code"] == "D0" else ("🟡" if fc_wmo["code"] == "D1" else ("🟠" if fc_wmo["code"] == "D2" else "🔴"))
+    fc_pill_title = (
+        f"{fc_dot_emoji} {fc_wmo['code']} — Dự báo An toàn / Đủ ẩm"
+        if fc_wmo["code"] == "D0"
+        else f"{fc_dot_emoji} {fc_wmo['code']} — Dự báo {fc_wmo['short']}"
+    )
+    fc_spei_str = f"{fc_spei:+.2f}"
+    fc_range_str = (
+        f"Biên độ 326 ô lưới tỉnh: {ai_prov_fc['pred_min']:+.2f} đến {ai_prov_fc['pred_max']:+.2f}"
+        if ai_prov_fc.get("pred_min") is not None and ai_prov_fc.get("pred_max") is not None
+        else ""
+    )
+    fc_gauge_html = _render_spei_gauge_html(fc_spei, compact=False)
+
+    with st.container(border=True):
+        fc_l, fc_r = st.columns([1.65, 1.0], gap="large", vertical_alignment="center")
+        with fc_l:
+            _render_html(
+                f"""
+                <div style="border-left:5px solid {fc_wmo['dot']}; padding-left:1rem;">
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; margin-bottom:0.35rem;">
+                        <span style="font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:0.05em;
+                                     color:#0f766e; background:#ecfdf5; border:1px solid #a7f3d0;
+                                     padding:0.18rem 0.62rem; border-radius:999px;">
+                            🤖 DỰ BÁO HẠN HÁN {html.escape(fc_month_full.upper())} · AI BASIN-AWARE V2
+                        </span>
+                        <span style="font-size:12.5px; color:#64748b;">
+                            {html.escape(selected_province)} ({html.escape(ai_prov_fc['zone_label'])})
+                        </span>
+                    </div>
+                    <div style="display:inline-flex; align-items:center; gap:0.45rem; padding:0.35rem 0.9rem;
+                                border-radius:999px; background:{fc_wmo['bg']}; color:{fc_wmo['color']};
+                                border:1.5px solid {fc_wmo['border']}; font-size:16px; font-weight:800; margin:0.2rem 0 0.5rem 0;">
+                        {html.escape(fc_pill_title)}
+                    </div>
+                    <div style="font-size:16px; font-weight:600; color:#0f172a; line-height:1.55;">
+                        {html.escape(ai_prov_fc['farmer_conclusion'])}
+                    </div>
+                </div>
+                """
+            )
+        with fc_r:
+            _render_html(
+                f"""
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:0.85rem 1rem;">
+                    <div style="display:flex; align-items:baseline; justify-content:space-between; gap:0.5rem;">
+                        <span style="font-size:12.5px; font-weight:700; color:#475569; text-transform:uppercase;">
+                            SPEI-3m dự báo ({html.escape(fc_month_short)})
+                        </span>
+                        <span style="font-size:26px; font-weight:800; color:{fc_wmo['color']}; font-family:'Plus Jakarta Sans',sans-serif;">
+                            {html.escape(fc_spei_str)}
+                        </span>
+                    </div>
+                    <div style="font-size:12px; color:#64748b; margin-top:0.1rem;">
+                        Thang đo: <b>&lt; -1.0</b> bắt đầu hạn · <b>≥ 0</b> đủ nước
+                    </div>
+                    {fc_gauge_html}
+                    <div style="font-size:11.5px; color:#64748b; margin-top:0.32rem;">
+                        {html.escape(fc_range_str)}
+                    </div>
+                </div>
+                """
+            )
+            if st.button(
+                "Xem bản đồ chi tiết 326 ô lưới & mô phỏng kịch bản →",
+                key="home_goto_gis_map_btn",
+                type="secondary",
+                icon=":material/map:",
+                width="stretch",
+            ):
+                st.switch_page("pages/1_Giam_sat_Ban_do.py")
+
+# --- 2B. THẺ DỮ LIỆU ĐẦU VÀO: QUAN TRẮC CHỐT THÁNG (ERA5-LAND) ---
 hero_wmo = classify_wmo_level(snapshot["spei_3m"])
 hero_icon = get_wmo_status_icon(snapshot["spei_3m"])
 hero_wmo_badge = render_wmo_badge(snapshot["spei_3m"], show_value=True, inline=True)
 source_badge = render_data_source_badge(
-    f"{snapshot['data_type_label']} · {snapshot['period_text']}",
+    f"Số liệu quan trắc đầu vào · {snapshot['period_text']}",
     is_historical=is_hist_event or not snapshot["has_data"],
     inline=True,
 )
@@ -278,22 +447,27 @@ temp_str = f"{snapshot['temp_c']:.1f}°C" if snapshot["temp_c"] is not None else
 rain_str = f"{snapshot['precip_mm']:.1f} mm" if snapshot["precip_mm"] is not None else "Chưa có dữ liệu"
 swvl_str = f"{snapshot['swvl1']:.3f} m³/m³" if snapshot["swvl1"] is not None else "Chưa có dữ liệu"
 spei_str = f"{snapshot['spei_3m']:+.2f}" if snapshot["spei_3m"] is not None else "Chưa có dữ liệu"
+soil_status = describe_soil_moisture_status(snapshot["swvl1"])
+obs_spei_gauge = _render_spei_gauge_html(snapshot["spei_3m"], compact=True)
 
 st.markdown("<div style='margin-top:0.55rem;'></div>", unsafe_allow_html=True)
 with st.container(border=True):
     hero_l, hero_r = st.columns([1.05, 1.15], gap="large")
 
-    # A. Khu vực bên trái: Thời tiết và tình hình hạn hán
+    # A. Khu vực bên trái: Số liệu quan trắc đầu vào (ERA5-Land)
     with hero_l:
-        st.markdown(
+        _render_html(
             f"""
             <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.45rem;">
                 <div>
-                    <div style="font-size:24px; font-weight:800; color:#0f172a; line-height:1.2;">
+                    <div style="font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#0f766e;">
+                        Số liệu quan trắc đầu vào — {html.escape(snapshot['period_text'])}
+                    </div>
+                    <div style="font-size:23px; font-weight:800; color:#0f172a; line-height:1.22; margin-top:0.1rem;">
                         {html.escape(selected_province)}
                     </div>
-                    <div style="font-size:13.5px; color:#64748b; margin-top:0.12rem;">
-                        Vùng sinh thái: <b>{html.escape(snapshot['zone_label'])}</b> · Nguồn: ERA5-Land
+                    <div style="font-size:13.5px; color:#64748b; margin-top:0.1rem;">
+                        Vùng sinh thái: <b>{html.escape(snapshot['zone_label'])}</b> · Nguồn: Vệ tinh ERA5-Land
                     </div>
                 </div>
                 <div>{source_badge}</div>
@@ -309,25 +483,35 @@ with st.container(border=True):
 
             <div class="dl-weather-stat-grid">
                 <div class="dl-weather-stat">
-                    <div class="dl-weather-stat-label">Lượng mưa</div>
+                    <div class="dl-weather-stat-label">Lượng mưa tháng</div>
                     <div class="dl-weather-stat-val">{html.escape(rain_str)}</div>
+                    <div style="font-size:11.5px; color:#64748b; margin-top:0.22rem;">Tổng lượng mưa chốt tháng</div>
                 </div>
                 <div class="dl-weather-stat">
                     <div class="dl-weather-stat-label">Độ ẩm đất (SWVL1)</div>
                     <div class="dl-weather-stat-val">{html.escape(swvl_str)}</div>
+                    <div style="margin-top:0.25rem;">
+                        <span style="display:inline-block; padding:0.12rem 0.5rem; border-radius:999px;
+                                     background:{soil_status['bg']}; color:{soil_status['color']};
+                                     font-size:11.5px; font-weight:700;">
+                            {html.escape(soil_status['label'])}
+                        </span>
+                    </div>
+                    <div style="font-size:11px; color:#64748b; margin-top:0.18rem;">Độ ẩm đất tầng mặt (0–7cm)</div>
                 </div>
                 <div class="dl-weather-stat">
                     <div class="dl-weather-stat-label">Chỉ số SPEI-3m</div>
                     <div class="dl-weather-stat-val">{html.escape(spei_str)}</div>
+                    {obs_spei_gauge}
+                    <div style="font-size:11px; color:#64748b; margin-top:0.18rem;">Số âm càng sâu = hạn càng nặng</div>
                 </div>
             </div>
 
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-left:4px solid {hero_wmo['dot']};
-                        border-radius:10px; padding:0.78rem 0.95rem; font-size:15px; line-height:1.58; color:#1e293b;">
+                        border-radius:10px; padding:0.78rem 0.95rem; font-size:14.5px; line-height:1.58; color:#1e293b;">
                 {html.escape(snapshot['plain_summary'])}
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
     # B. Khu vực bên phải: Xu hướng gần đây & Tín hiệu Thượng nguồn Mê Kông / ENSO
@@ -348,7 +532,16 @@ with st.container(border=True):
             alt=f"Biểu đồ xu hướng 12 tháng gần nhất tại {selected_province}",
         )
 
-        st.markdown(
+        practical_line = climate_sig.get("practical_takeaway", "")
+        practical_html = (
+            f"<div style='margin-top:0.42rem; padding:0.45rem 0.65rem; border-radius:8px; "
+            f"background:#ecfdf5; border:1px solid #a7f3d0; font-size:13.5px; font-weight:600; color:#065f46;'>"
+            f"💡 Ý nghĩa với ĐBSCL: {html.escape(practical_line)}</div>"
+            if practical_line
+            else ""
+        )
+
+        _render_html(
             f"""
             <div class="dl-climate-box">
                 <div style="font-size:13px; font-weight:700; text-transform:uppercase; letter-spacing:0.03em; color:#0369a1; margin-bottom:0.32rem;">
@@ -358,12 +551,12 @@ with st.container(border=True):
                     <b>Thượng nguồn:</b> {html.escape(climate_sig['upstream_status'])} &nbsp;|&nbsp;
                     <b>ENSO:</b> {html.escape(climate_sig['enso_phase'])}
                 </div>
-                <div style="font-size:14.5px; line-height:1.55; color:#1e293b;">
+                <div style="font-size:14px; line-height:1.55; color:#1e293b;">
                     {html.escape(climate_sig['narrative'])}
                 </div>
+                {practical_html}
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
 
@@ -414,7 +607,7 @@ with lunar_col:
     cal = get_vietnam_calendar_info()
     with st.container(border=True):
         st.markdown("**Lịch Vạn Sự & Con nước Mùa vụ ĐBSCL**")
-        st.markdown(
+        _render_html(
             f"""
             <div class="dl-lunar-header">
                 <div>
@@ -450,8 +643,7 @@ with lunar_col:
                 </div>
                 <div style="color:#1e293b;">{html.escape(cal['tide_advice'])}</div>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
         st.caption(
             "Kinh nghiệm thủy văn ĐBSCL: Triều cường thường dâng cao vào mùng 1–4 và 14–18 Âm lịch (dễ đẩy mặn vào sâu nội đồng); "
@@ -496,7 +688,7 @@ with rec_col:
             do_html = "".join(f"<li>{html.escape(a)}</li>" for a in advisory["immediate_actions"])
             avoid_html = "".join(f"<li>{html.escape(a)}</li>" for a in advisory["avoid_actions"])
 
-            st.markdown(
+            _render_html(
                 f"""
                 <div class="dl-do-card">
                     <div style="font-size:13.5px; font-weight:700; color:#166534; text-transform:uppercase; letter-spacing:0.03em; margin-bottom:0.35rem;">
@@ -511,8 +703,7 @@ with rec_col:
                     </div>
                     <ul class="dl-action-list">{avoid_html}</ul>
                 </div>
-                """,
-                unsafe_allow_html=True,
+                """
             )
             st.caption(advisory["disclaimer"])
 
@@ -691,10 +882,28 @@ if st.session_state.get("home_show_zalo_preview", False):
 
 
 # ==============================================================================
-# 4. LƯỚI TỔNG QUAN 13 TỈNH ĐBSCL (GRID 4 CỘT × 4 HÀNG)
+# 4. LƯỚI TỔNG QUAN 13 TỈNH ĐBSCL (CHẾ ĐỘ DỰ BÁO AI / QUAN TRẮC · GRID 4×4)
 # ==============================================================================
 st.markdown("<div style='margin-top:0.95rem;'></div>", unsafe_allow_html=True)
-st.subheader("Tình hình thời tiết & hạn hán tại 13 tỉnh ĐBSCL")
+grid_h_l, grid_h_r = st.columns([1.8, 1.4], vertical_alignment="center")
+with grid_h_l:
+    st.subheader("Tình hình hạn hán tại 13 tỉnh ĐBSCL")
+with grid_h_r:
+    mode_fc_label = f"Dự báo {fc_month_short} (AI)"
+    mode_obs_label = f"Quan trắc T{sel_month:02d}/{sel_year}"
+    grid_mode_options = (
+        [mode_fc_label, mode_obs_label] if ai_forecast_summary.get("has_forecast") else [mode_obs_label]
+    )
+    grid_view_mode = st.segmented_control(
+        "Chế độ hiển thị lưới 13 tỉnh",
+        options=grid_mode_options,
+        default=grid_mode_options[0],
+        key="home_grid_view_mode",
+        label_visibility="collapsed",
+    ) or grid_mode_options[0]
+
+is_grid_forecast_mode = grid_view_mode == mode_fc_label and ai_forecast_summary.get("has_forecast")
+grid_mode_tag = f"🤖 Dự báo AI · {fc_month_short}" if is_grid_forecast_mode else f"📡 Quan trắc · T{sel_month:02d}/{sel_year}"
 
 gf1, gf2, gf3 = st.columns([1.2, 1.4, 1.4], vertical_alignment="bottom")
 with gf1:
@@ -716,14 +925,22 @@ with gf3:
         key="home_grid_sort",
     )
 
-grid_items = get_all_13_provinces_grid_data(
-    prov_monthly=prov_monthly,
-    year=sel_year,
-    month=sel_month,
-    zone_filter=grid_zone_filter,
-    alert_filter=grid_alert_filter,
-    sort_by=grid_sort,
-)
+if is_grid_forecast_mode:
+    grid_items = get_all_13_provinces_forecast_grid_data(
+        forecast_summary=ai_forecast_summary,
+        zone_filter=grid_zone_filter,
+        alert_filter=grid_alert_filter,
+        sort_by=grid_sort,
+    )
+else:
+    grid_items = get_all_13_provinces_grid_data(
+        prov_monthly=prov_monthly,
+        year=sel_year,
+        month=sel_month,
+        zone_filter=grid_zone_filter,
+        alert_filter=grid_alert_filter,
+        sort_by=grid_sort,
+    )
 
 if not grid_items:
     st.info("Không có tỉnh nào phù hợp với bộ lọc hiện tại.")
@@ -744,17 +961,21 @@ else:
             r_txt = f"{item['precip_mm']:.0f} mm" if item["precip_mm"] is not None else "N/A"
             s_txt = f"{item['spei_3m']:+.2f}" if item["spei_3m"] is not None else "Chưa có DL"
             tile_cls = "dl-prov-tile dl-prov-tile-active" if is_selected else "dl-prov-tile"
+            tag_bg = "#ecfdf5" if is_grid_forecast_mode else "#f1f5f9"
+            tag_fg = "#0f766e" if is_grid_forecast_mode else "#475569"
 
             with grid_cols[idx]:
-                st.markdown(
+                _render_html(
                     f"""
                     <div class="{tile_cls}" style="border-top: 3px solid {wmo['dot']};">
                         <div class="dl-prov-tile-head">
                             <span class="dl-prov-tile-name">{html.escape(prov_name)}</span>
                             <span style="font-size:20px;">{icon}</span>
                         </div>
-                        <div style="font-size:12px; color:#64748b; margin-bottom:0.3rem;">
-                            {html.escape(item['zone_label'])}
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:0.25rem; margin-bottom:0.32rem;">
+                            <span style="font-size:12px; color:#64748b;">{html.escape(item['zone_label'])}</span>
+                            <span style="font-size:10.5px; font-weight:700; padding:0.1rem 0.42rem; border-radius:999px;
+                                         background:{tag_bg}; color:{tag_fg};">{html.escape(grid_mode_tag)}</span>
                         </div>
                         <div class="dl-prov-tile-metrics">
                             <span>🌡️ <b>{html.escape(t_txt)}</b></span>
@@ -765,8 +986,7 @@ else:
                             <span style="font-size:12.5px; font-weight:700; color:#334155;">SPEI {html.escape(s_txt)}</span>
                         </div>
                     </div>
-                    """,
-                    unsafe_allow_html=True,
+                    """
                 )
                 st.button(
                     "Đang xem" if is_selected else f"Xem {prov_name}",

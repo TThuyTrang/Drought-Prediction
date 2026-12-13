@@ -248,30 +248,63 @@ def get_vietnam_calendar_info(target_date: date | None = None) -> dict[str, Any]
 # ==============================================================================
 RSS_FEEDS: list[tuple[str, str]] = [
     ("VnExpress Thời sự", "https://vnexpress.net/rss/thoi-su.rss"),
-    ("VnExpress Kinh doanh", "https://vnexpress.net/rss/kinh-doanh.rss"),
+    ("VnExpress Khoa học", "https://vnexpress.net/rss/khoa-hoc.rss"),
+    ("VnExpress Đời sống", "https://vnexpress.net/rss/doi-song.rss"),
 ]
 
 NEWS_KEYWORDS: tuple[str, ...] = (
-    "thời tiết",
     "hạn hán",
-    "hạn mặn",
     "xâm nhập mặn",
+    "hạn mặn",
     "đbscl",
     "đồng bằng sông cửu long",
     "mê kông",
     "mekong",
-    "lúa",
-    "gạo",
-    "thủy lợi",
+    "mưa lớn",
+    "mưa trái mùa",
+    "lượng mưa",
+    "nắng nóng",
     "triều cường",
+    "thủy lợi",
     "el nino",
     "la nina",
+    "trồng lúa",
+    "vụ lúa",
+    "cánh đồng",
     "nông nghiệp",
     "nước ngọt",
-    "nắng nóng",
-    "mưa",
-    "bão",
+    "thời tiết",
+    "khí hậu",
+    "sạt lở",
+    "mùa khô",
+    "mùa lũ",
+    "bão lũ",
+    "cơn bão",
+    "áp thấp nhiệt đới",
     "miền tây",
+)
+
+EXCLUDED_NEWS_KEYWORDS: tuple[str, ...] = (
+    "chứng khoán",
+    "cổ phiếu",
+    "trái phiếu",
+    "ngân hàng",
+    "tỷ usd",
+    "bán lẻ",
+    "green sm",
+    "ô tô",
+    "bất động sản",
+    "vn-index",
+    "lãi suất",
+    "tỷ giá",
+    "vàng sjc",
+    "doanh thu",
+    "lợi nhuận",
+    "niêm yết",
+    "startup",
+    "triển lãm",
+    "quốc phòng",
+    "bão chỉ trích",
 )
 
 FALLBACK_MEKONG_NEWS: list[dict[str, str]] = [
@@ -404,10 +437,13 @@ def _hydrate_fallback_items(max_items: int) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for idx, fb in enumerate(FALLBACK_MEKONG_NEWS[:max_items]):
         cover_uri = load_local_cover_data_uri(fb.get("cover_file", COVER_FILES[idx % len(COVER_FILES)]))
+        src_label = fb["source"]
+        if not src_label.startswith("Cẩm nang / Tham khảo"):
+            src_label = f"Cẩm nang / Tham khảo · {src_label}"
         out.append(
             {
                 "title": fb["title"],
-                "source": fb["source"],
+                "source": src_label,
                 "published": fb["published"],
                 "summary": fb["summary"],
                 "link": fb["link"],
@@ -422,9 +458,8 @@ def fetch_mekong_weather_news(
     max_items: int = 6,
     timeout: float = 4.0,
 ) -> tuple[list[dict[str, str]], bool]:
-    """Lấy tin tức mới nhất từ RSS công khai (kèm thumbnail tự động) và 6 bản tin dự phòng có ảnh bìa."""
+    """Lấy tin tức thời tiết/hạn mặn/nông nghiệp từ RSS (lọc chặt từ khóa, loại trừ tin tài chính) + cẩm nang tham khảo."""
     matched: list[dict[str, str]] = []
-    general: list[dict[str, str]] = []
     seen_titles: set[str] = set()
     any_feed_ok = False
     art_idx = 0
@@ -446,25 +481,30 @@ def fetch_mekong_weather_news(
                 pub = _format_pub_date(item.findtext("pubDate") or "")
                 if not title or title in seen_titles:
                     continue
-                seen_titles.add(title)
                 haystack = f"{title} {desc}".lower()
+                # Loại trừ triệt để tin tài chính / doanh nghiệp lạc đề
+                if any(bad_kw in haystack for bad_kw in EXCLUDED_NEWS_KEYWORDS):
+                    continue
+                # Bắt buộc khớp ít nhất 1 từ khóa thời tiết / hạn mặn / nông nghiệp ĐBSCL
+                if not any(kw in haystack for kw in NEWS_KEYWORDS):
+                    continue
+
+                seen_titles.add(title)
                 cover_uri = load_local_cover_data_uri(_pick_cover_for_text(haystack, art_idx))
                 rss_img = extract_rss_image_url(item)
                 art_idx += 1
 
-                article = {
-                    "title": title,
-                    "source": source_name,
-                    "published": pub,
-                    "summary": desc or "Nhấn để xem nội dung chi tiết bài viết gốc.",
-                    "link": link or url,
-                    "image_url": rss_img or cover_uri,
-                    "fallback_image_url": cover_uri,
-                }
-                if any(kw in haystack for kw in NEWS_KEYWORDS):
-                    matched.append(article)
-                else:
-                    general.append(article)
+                matched.append(
+                    {
+                        "title": title,
+                        "source": source_name,
+                        "published": pub,
+                        "summary": desc or "Nhấn để xem nội dung chi tiết bài viết gốc.",
+                        "link": link or url,
+                        "image_url": rss_img or cover_uri,
+                        "fallback_image_url": cover_uri,
+                    }
+                )
         except (urllib.error.URLError, TimeoutError, ET.ParseError, OSError):
             continue
 
@@ -472,13 +512,12 @@ def fetch_mekong_weather_news(
         return _hydrate_fallback_items(max_items), False
 
     combined = matched[:max_items]
-    if len(combined) < max_items:
-        combined.extend(general[: max_items - len(combined)])
+    # Nếu sau khi lọc có ít hơn max_items bài RSS liên quan, bổ sung Cẩm nang / Tham khảo ĐBSCL
     if len(combined) < max_items:
         for fb in _hydrate_fallback_items(len(FALLBACK_MEKONG_NEWS)):
             if len(combined) >= max_items:
                 break
             if fb["title"] not in seen_titles:
                 combined.append(fb)
-    return combined[:max_items], True
+    return combined[:max_items], bool(matched)
 

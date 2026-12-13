@@ -53,13 +53,214 @@ def get_dynamic_bulletin_periods(prov_monthly: pd.DataFrame) -> list[dict[str, A
     max_ts = pd.to_datetime(prov_monthly["valid_time"]).max()
     latest_y, latest_m = int(max_ts.year), int(max_ts.month)
     latest_entry = {
-        "label": f"Mới nhất — Tháng {latest_m:02d}/{latest_y} (ERA5-Land)",
+        "label": f"Kỳ quan trắc mới nhất — Tháng {latest_m:02d}/{latest_y} (Chốt tháng tròn)",
         "year": latest_y,
         "month": latest_m,
         "is_historical_event": False,
-        "data_type_label": "Dữ liệu mới nhất (ERA5-Land / MLOps)",
+        "data_type_label": "Quan trắc ERA5-Land (Chốt tháng tròn)",
     }
     return [latest_entry] + [p for p in BULLETIN_PERIODS if p["is_historical_event"]]
+
+
+def describe_soil_moisture_status(swvl1: float | None) -> dict[str, str]:
+    """Dịch giá trị độ ẩm đất tầng mặt SWVL1 (m³/m³) sang nhãn trực quan dễ hiểu cho nông dân."""
+    if swvl1 is None:
+        return {"label": "Chưa có dữ liệu", "color": "#64748b", "bg": "#f1f5f9"}
+    if swvl1 >= 0.30:
+        return {"label": "Đất đủ ẩm", "color": "#15803d", "bg": "#dcfce7"}
+    if swvl1 >= 0.20:
+        return {"label": "Hơi khô", "color": "#b45309", "bg": "#fef3c7"}
+    return {"label": "Khô hạn", "color": "#b91c1c", "bg": "#fee2e2"}
+
+
+def _format_ym_labels(ym_str: str) -> tuple[str, str]:
+    """Chuyển 'YYYY-MM' thành ('TMM/YYYY', 'Tháng MM/YYYY')."""
+    try:
+        ts = pd.Timestamp(f"{ym_str.strip()}-01")
+        return f"T{ts.month:02d}/{ts.year}", f"Tháng {ts.month:02d}/{ts.year}"
+    except Exception:
+        return ym_str, ym_str
+
+
+def _build_farmer_forecast_conclusion(province: str, forecast_month_full: str, pred_spei: float | None) -> str:
+    """Sinh câu kết luận 1 dòng cực dễ hiểu cho nông dân từ SPEI-3m dự báo AI."""
+    if pred_spei is None:
+        return f"Chưa có dữ liệu dự báo AI cho tỉnh {province} trong {forecast_month_full}."
+    if pred_spei > -0.5:
+        return (
+            f"Dự báo {forecast_month_full} tại {province} chưa có nguy cơ hạn hán; "
+            "bà con yên tâm duy trì lịch canh tác bình thường và theo dõi định kỳ."
+        )
+    if pred_spei > -1.0:
+        return (
+            f"Dự báo {forecast_month_full} tại {province} bắt đầu hơi khô (Hạn nhẹ D1); "
+            "nên chủ động kiểm tra nguồn nước tưới và tiết kiệm nước."
+        )
+    if pred_spei > -1.5:
+        return (
+            f"Cảnh báo {forecast_month_full} tại {province} có nguy cơ Hạn vừa (D2); "
+            "bà con cần tranh thủ trữ nước ngọt vào ao, mương vườn và đo mặn trước khi tưới."
+        )
+    if pred_spei > -2.0:
+        return (
+            f"Rủi ro cao: {forecast_month_full} tại {province} dự báo Hạn nặng (D3); "
+            "cần ưu tiên giữ nước sinh hoạt, bảo vệ vườn cây ăn trái và tránh xuống giống lúa mới."
+        )
+    return (
+        f"Báo động đỏ: {forecast_month_full} tại {province} dự báo Hạn cực đoan (D4); "
+        "cần kích hoạt ngay phương án ứng phó hạn mặn khẩn cấp theo khuyến cáo địa phương."
+    )
+
+
+def load_latest_ai_forecast_summary(forecast_parquet_path: str | Path) -> dict[str, Any]:
+    """Đọc tệp dự báo AI mới nhất (`latest_automated_forecast.parquet`) và tổng hợp cho 13 tỉnh ĐBSCL."""
+    path = Path(forecast_parquet_path)
+    empty: dict[str, Any] = {
+        "has_forecast": False,
+        "base_month": "",
+        "base_month_label": "N/A",
+        "base_month_full": "Chưa cập nhật",
+        "forecast_month": "",
+        "forecast_month_label": "N/A",
+        "forecast_month_full": "Chưa cập nhật",
+        "pipeline_mode": "unknown",
+        "provinces": {},
+    }
+    if not path.is_file():
+        return empty
+    try:
+        df = pd.read_parquet(path)
+    except Exception:
+        return empty
+    if df.empty or "pred_spei_3m" not in df.columns:
+        return empty
+
+    base_month = str(df["base_month"].iloc[0]) if "base_month" in df.columns else ""
+    forecast_month = str(df["forecast_month"].iloc[0]) if "forecast_month" in df.columns else ""
+    pipeline_mode = str(df["pipeline_mode"].iloc[0]) if "pipeline_mode" in df.columns else "live"
+
+    base_short, base_full = _format_ym_labels(base_month)
+    fc_short, fc_full = _format_ym_labels(forecast_month)
+
+    prov_col = "province_display" if "province_display" in df.columns else "province"
+    work = df.copy()
+    work["_prov_disp"] = work[prov_col].map(format_province_name)
+
+    provinces_map: dict[str, dict[str, Any]] = {}
+    for prov_name, grp in work.groupby("_prov_disp"):
+        p_name = str(prov_name)
+        is_coastal = p_name in COASTAL_PROVINCES
+        pred_mean = _safe_float(grp["pred_spei_3m"].mean())
+        pred_min = _safe_float(grp["pred_spei_3m"].min())
+        pred_max = _safe_float(grp["pred_spei_3m"].max())
+        pred_std = _safe_float(grp["pred_spei_3m"].std()) if len(grp) > 1 else 0.0
+        cur_spei = _safe_float(grp["spei_3m"].mean()) if "spei_3m" in grp.columns else None
+        temp_c = _safe_float(grp["temp_mean_celsius"].mean()) if "temp_mean_celsius" in grp.columns else None
+        precip_mm = _safe_float(grp["precip_monthly_mm"].mean()) if "precip_monthly_mm" in grp.columns else None
+
+        provinces_map[p_name] = {
+            "province": p_name,
+            "zone_label": "Ven biển" if is_coastal else "Nội địa",
+            "is_coastal": is_coastal,
+            "has_data": pred_mean is not None,
+            "pred_spei_3m": pred_mean,
+            "pred_min": pred_min,
+            "pred_max": pred_max,
+            "pred_std": pred_std,
+            "current_spei": cur_spei,
+            "temp_c": temp_c,
+            "precip_mm": precip_mm,
+            "grid_count": int(len(grp)),
+            "farmer_conclusion": _build_farmer_forecast_conclusion(p_name, fc_full, pred_mean),
+        }
+
+    return {
+        "has_forecast": bool(provinces_map),
+        "base_month": base_month,
+        "base_month_label": base_short,
+        "base_month_full": base_full,
+        "forecast_month": forecast_month,
+        "forecast_month_label": fc_short,
+        "forecast_month_full": fc_full,
+        "pipeline_mode": pipeline_mode,
+        "provinces": provinces_map,
+    }
+
+
+def get_province_ai_forecast(forecast_summary: dict[str, Any], province: str) -> dict[str, Any]:
+    """Lấy bản tin dự báo AI cho một tỉnh cụ thể từ `load_latest_ai_forecast_summary`."""
+    provs = forecast_summary.get("provinces") or {}
+    if province in provs:
+        return provs[province]
+    is_coastal = province in COASTAL_PROVINCES
+    return {
+        "province": province,
+        "zone_label": "Ven biển" if is_coastal else "Nội địa",
+        "is_coastal": is_coastal,
+        "has_data": False,
+        "pred_spei_3m": None,
+        "pred_min": None,
+        "pred_max": None,
+        "pred_std": None,
+        "current_spei": None,
+        "temp_c": None,
+        "precip_mm": None,
+        "grid_count": 0,
+        "farmer_conclusion": f"Chưa có dữ liệu dự báo AI mới nhất cho tỉnh {province}.",
+    }
+
+
+def get_all_13_provinces_forecast_grid_data(
+    forecast_summary: dict[str, Any],
+    zone_filter: str = "Tất cả",
+    alert_filter: str = "Tất cả",
+    sort_by: str = "Rủi ro hạn cao nhất",
+) -> list[dict[str, Any]]:
+    """Tạo danh sách chuẩn đủ 13 tỉnh ĐBSCL từ dữ liệu Dự báo AI mới nhất."""
+    provs = forecast_summary.get("provinces") or {}
+    items: list[dict[str, Any]] = []
+    for prov in ALL_MEKONG_PROVINCES:
+        is_coastal = prov in COASTAL_PROVINCES
+        zone_label = "Ven biển" if is_coastal else "Nội địa"
+        rec = provs.get(prov)
+        if rec is not None and rec.get("has_data"):
+            pred_spei = _safe_float(rec.get("pred_spei_3m"))
+            temp_c = _safe_float(rec.get("temp_c"))
+            precip_mm = _safe_float(rec.get("precip_mm"))
+            has_data = True
+        else:
+            pred_spei = temp_c = precip_mm = None
+            has_data = False
+
+        if zone_filter != "Tất cả" and zone_label != zone_filter:
+            continue
+        if alert_filter == "Có cảnh báo (D1–D4)":
+            if pred_spei is None or pred_spei > -0.5:
+                continue
+        elif alert_filter == "Bình thường (D0)":
+            if pred_spei is None or pred_spei <= -0.5:
+                continue
+
+        items.append(
+            {
+                "province": prov,
+                "zone_label": zone_label,
+                "is_coastal": is_coastal,
+                "has_data": has_data,
+                "temp_c": temp_c,
+                "precip_mm": precip_mm,
+                "spei_3m": pred_spei,
+                "swvl1": None,
+            }
+        )
+
+    if sort_by == "Rủi ro hạn cao nhất":
+        items.sort(key=lambda x: (x["spei_3m"] is None, x["spei_3m"] if x["spei_3m"] is not None else 999.0, x["province"]))
+    elif sort_by == "Nhiệt độ cao nhất":
+        items.sort(key=lambda x: (x["temp_c"] is None, -(x["temp_c"] if x["temp_c"] is not None else -999.0), x["province"]))
+    else:
+        items.sort(key=lambda x: x["province"])
+    return items
 
 
 def _safe_float(val: Any) -> float | None:
@@ -304,11 +505,29 @@ def build_upstream_enso_narrative(
                 f"Chỉ số ENSO ở pha {enso_phase}; diễn biến khô hạn chủ yếu chịu chi phối bởi phân bố mưa theo mùa và dòng chảy thượng nguồn."
             )
 
+    # Dòng diễn giải nôm na ý nghĩa thực tế với bà con ĐBSCL
+    if up_spei is not None and up_spei <= -0.5:
+        up_plain = "Nguồn nước từ thượng nguồn Mê Kông đang suy giảm"
+    else:
+        up_plain = "Nước từ thượng nguồn Mê Kông đổ về ổn định"
+
+    if enso_oni is not None and enso_oni >= 1.0:
+        enso_plain = "pha El Niño đang mạnh, bà con cần theo dõi sớm nguy cơ nắng nóng và hạn mặn mùa khô tới."
+    elif enso_oni is not None and enso_oni >= 0.5:
+        enso_plain = "pha El Niño nhẹ đang hoạt động, cần theo dõi sát lượng mưa các tháng tới."
+    elif enso_oni is not None and enso_oni <= -0.5:
+        enso_plain = "pha La Niña hỗ trợ nguồn mưa thuận lợi hơn nhưng vẫn cần đề phòng triều cường."
+    else:
+        enso_plain = "ENSO ở mức trung tính, thời tiết ĐBSCL chủ yếu theo đúng quy luật mùa vụ hằng năm."
+
+    practical_takeaway = f"{up_plain}; {enso_plain}"
+
     return {
         "has_signal": True,
         "enso_phase": enso_phase,
         "upstream_status": upstream_status,
         "narrative": " ".join(parts) if parts else "Chưa có dữ liệu cập nhật.",
+        "practical_takeaway": practical_takeaway,
     }
 
 

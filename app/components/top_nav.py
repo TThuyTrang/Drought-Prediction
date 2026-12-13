@@ -18,19 +18,39 @@ from drought_prediction.database import db_manager as _db_mod
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GOLD_PARQUET_PATH = PROJECT_ROOT / "data" / "gold" / "gold_drought_features_basin_aware.parquet"
+FORECAST_PARQUET_PATH = PROJECT_ROOT / "data" / "gold" / "drought_forecasting" / "latest_automated_forecast.parquet"
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def _get_latest_gold_badge_str(parquet_path_str: str) -> str:
-    p = Path(parquet_path_str)
-    if not p.is_file():
-        return "N/A"
-    try:
-        ts_col = pd.read_parquet(p, columns=["valid_time"])["valid_time"]
-        max_ts = pd.to_datetime(ts_col).max()
-        return max_ts.strftime("%m/%Y")
-    except Exception:
-        return "12/2025"
+def _get_header_period_badges(gold_path_str: str, forecast_path_str: str) -> tuple[str, str]:
+    """Đọc động nhãn kỳ Quan trắc chốt tháng và kỳ Dự báo AI từ latest_automated_forecast.parquet."""
+    obs_label = "N/A"
+    fc_label = "N/A"
+
+    fp = Path(forecast_path_str)
+    if fp.is_file():
+        try:
+            df_fc = pd.read_parquet(fp, columns=["base_month", "forecast_month"])
+            if not df_fc.empty:
+                b_ts = pd.Timestamp(f"{str(df_fc['base_month'].iloc[0]).strip()}-01")
+                f_ts = pd.Timestamp(f"{str(df_fc['forecast_month'].iloc[0]).strip()}-01")
+                obs_label = f"T{b_ts.month:02d}/{b_ts.year}"
+                fc_label = f"T{f_ts.month:02d}/{f_ts.year}"
+                return obs_label, fc_label
+        except Exception:
+            pass
+
+    gp = Path(gold_path_str)
+    if gp.is_file():
+        try:
+            ts_col = pd.read_parquet(gp, columns=["valid_time"])["valid_time"]
+            max_ts = pd.to_datetime(ts_col).max()
+            nxt_ts = max_ts + pd.offsets.MonthBegin(1)
+            obs_label = f"T{max_ts.month:02d}/{max_ts.year}"
+            fc_label = f"T{nxt_ts.month:02d}/{nxt_ts.year}"
+        except Exception:
+            obs_label, fc_label = "T11/2026", "T12/2026"
+    return obs_label, fc_label
 
 if not hasattr(_ui_mod, "render_brand_logo"):
     _ui_mod = importlib.reload(_ui_mod)
@@ -89,7 +109,7 @@ def render_top_nav(db: DatabaseManager, current_page_title: str) -> None:
     st.session_state["global_top_province"] = st.session_state["selected_province"]
 
     today_str = datetime.now().strftime("%d/%m/%Y")
-    latest_gold_str = _get_latest_gold_badge_str(str(GOLD_PARQUET_PATH))
+    obs_badge_str, fc_badge_str = _get_header_period_badges(str(GOLD_PARQUET_PATH), str(FORECAST_PARQUET_PATH))
 
     # ------------------------------------------------------------------
     # 1. THANH TRÊN TÔNG XANH SÂU HIỆN ĐẠI + LOGO SVG KÍNH MỜ
@@ -102,12 +122,15 @@ def render_top_nav(db: DatabaseManager, current_page_title: str) -> None:
                 {header_logo}
                 <div class="dl-topbar-brand">
                     <div class="dl-topbar-logo">DROUGHTLENS ĐBSCL</div>
-                    <div class="dl-topbar-tagline">Cổng Thông tin Thời tiết, Thủy văn &amp; Cảnh báo Hạn hán 13 Tỉnh ĐBSCL</div>
+                    <div class="dl-topbar-tagline">Hệ thống Dự báo &amp; Cảnh báo Hạn hán ĐBSCL bằng AI · 13 Tỉnh Thành</div>
                 </div>
             </div>
             <div class="dl-topbar-meta">
                 <span class="dl-topbar-chip">📅 {today_str}</span>
-                <span class="dl-topbar-chip">📡 ERA5-Land · {html.escape(latest_gold_str)}</span>
+                <span class="dl-topbar-chip">📡 Quan trắc: {html.escape(obs_badge_str)}</span>
+                <span class="dl-topbar-chip" style="background:rgba(52,211,153,0.22); color:#ecfdf5; border-color:rgba(110,231,183,0.55); font-weight:700;">
+                    🤖 Dự báo AI: {html.escape(fc_badge_str)}
+                </span>
                 <span class="dl-topbar-chip" style="background:{role_style['bg']}; color:{role_style['color']}; border-color:{role_style['border']};">
                     {html.escape(str(user.get('full_name', 'Khách')))} · {html.escape(role_label)}
                 </span>
