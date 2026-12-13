@@ -1,0 +1,29 @@
+# ==============================================================================
+# Lean runtime dependencies for Streamlit Community Cloud (CPU-only, ~1 GB RAM)
+# Excludes notebook/data-pipeline-only packages: jupyterlab, cdsapi, xarray,
+# netcdf4, regionmask, matplotlib, seaborn, folium, pytest.
+# Recommended Python version on Streamlit Community Cloud: 3.12 (or 3.11)
+# ==============================================================================
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# Web UI & Visualization
+streamlit>=1.42.0,<2.0.0
+plotly>=5.24.0
+pillow>=10.4.0
+
+# Core Data & Parquet
+numpy>=2.0.0,<3.0.0
+pandas>=2.2.0,<3.0.0
+pyarrow>=18.0.0
+
+# Spatial / GIS (13-province Mekong Delta GeoJSON)
+geopandas>=1.0.1
+pyogrio>=0.10.0
+shapely>=2.0.6
+pyproj>=3.7.0
+
+# Champion Basin-Aware v2 Inference (RF + XGBoost .ubj + LSTM CPU)
+scikit-learn>=1.6.0
+xgboost>=2.1.0
+joblib>=1.4.2
+torch>=2.5.0
